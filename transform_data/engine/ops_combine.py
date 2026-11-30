@@ -23,6 +23,7 @@ from transform_data.engine.ops_common import missing_warning, present_columns, r
 logger = logging.getLogger(__name__)
 
 _MATCH_FLAG = "__match_flag__"
+_BLANK_KEY = "__blank_key__"
 
 JOIN_TYPES = [
     "keep all rows from the left table",
@@ -86,6 +87,24 @@ def _as_key_text(series: pd.Series) -> pd.Series:
     return series.astype("string").str.strip()
 
 
+def _blank_keys(frame: pd.DataFrame, keys: list[str]) -> pd.Series:
+    """True where any join key is blank (missing, or only spaces)."""
+    blank = pd.Series(False, index=frame.index)
+    for key in keys:
+        column = frame[key]
+        blank |= column.isna() | column.astype("string").str.strip().eq("").fillna(False)
+    return blank
+
+
+def _keep_blanks_apart(frame: pd.DataFrame, keys: list[str], side: str) -> pd.DataFrame:
+    """Adds a hidden key that is unique on rows with a blank key, so a blank never matches
+    another blank (pandas would pair every blank with every blank and multiply rows)."""
+    blank = _blank_keys(frame, keys)
+    marker = pd.Series("", index=frame.index, dtype="object")
+    marker[blank] = [f"{side}{position}" for position in range(int(blank.sum()))]
+    return frame.assign(**{_BLANK_KEY: marker.to_numpy()})
+
+
 def _row_growth_warning(before: int, after: int, operation: str) -> list[str]:
     """Names a join that multiplied rows, which is almost always a surprise."""
     if after <= before:
@@ -122,16 +141,19 @@ def apply_merge(frames_by_role: dict, params: dict) -> tuple[pd.DataFrame, list[
     left_working, right_working, warnings_out = _matchable(left, right, left_keys, right_keys)
     how = _JOIN_TYPES.get(params.get("join_type", JOIN_TYPES[0]), "left")
 
+    left_working = _keep_blanks_apart(left_working, left_keys, "L")
+    right_working = _keep_blanks_apart(right_working, right_keys, "R")
     merged = left_working.merge(
         right_working,
-        left_on=left_keys,
-        right_on=right_keys,
+        left_on=[*left_keys, _BLANK_KEY],
+        right_on=[*right_keys, _BLANK_KEY],
         how=how,
         suffixes=("", params.get("suffix") or "_from_right"),
         indicator=_MATCH_FLAG,
     )
     # Counted from pandas' own match flag, so clashing column names can't skew the count.
     flags = merged.pop(_MATCH_FLAG)
+    merged = merged.drop(columns=[_BLANK_KEY])
     warnings_out.extend(_row_growth_warning(len(left), len(merged), "The join"))
     unmatched = int((flags != "both").sum())
     if unmatched:
@@ -199,6 +221,7 @@ def apply_lookup(frames_by_role: dict, params: dict) -> tuple[pd.DataFrame, list
     # to. That is the difference between a lookup and a join, and the user is told when it
     # mattered.
     slim = other[[other_key, *existing]].copy()
+    slim = slim[~_blank_keys(slim, [other_key])]  # a blank key never matches a blank key
     duplicates = int(slim[other_key].duplicated().sum())
     if duplicates:
         slim = slim.drop_duplicates(subset=[other_key], keep="first")
