@@ -36,6 +36,7 @@ from .engine.registry import get_operation
 from .engine.workspace import columns_of, name_key
 from .host import HostRefused
 from .profile import table_profile as profile_of
+from .screens import TRANSFORM_CHOICES, odd_block, sheet_blocks
 from .state import StepRefused, TransformStore, registry
 from .step_form import build_form, picker_groups, read_step
 
@@ -368,35 +369,25 @@ def _receive_upload_preview(request, handler):
 
 def _preview_sheets(pending) -> list[dict]:
     """One block per CSV file or Excel sheet, for the preview screen."""
-    sheets = []
+    keys, sheets = [], []
     for number, file in enumerate(pending.files):
         for sheet_number, preview in enumerate(file.previews):
-            shown = preview.top_rows + preview.bottom_rows
-            rows = [
-                {
-                    "index": index,
-                    "number": row_no,
-                    "cells": cells,
-                    "top": index < len(preview.top_rows),
-                }
-                for index, (row_no, cells) in enumerate(shown)
-            ]
-            sheets.append(
-                {
-                    "key": f"{number}-{sheet_number}",
-                    "file_name": file.name,
-                    "sheet": preview.name if file.is_excel else "",
-                    "top_rows": rows[: len(preview.top_rows)],
-                    "bottom_rows": rows[len(preview.top_rows) :],
-                    "shown_count": len(shown),
-                    "top_count": len(preview.top_rows),
-                    "hidden_rows": preview.row_count - len(shown),
-                    "row_count": preview.row_count,
-                    "width": max((len(cells) for _, cells in shown), default=0),
-                    "suggested_header": preview.suggested_header or 1,
-                }
-            )
-    return sheets
+            keys.append(f"{number}-{sheet_number}")
+            sheets.append((file.name, preview.name if file.is_excel else "", preview))
+    blocks = sheet_blocks(sheets)
+    for block, key in zip(blocks, keys, strict=True):
+        block["key"] = key  # the form fields are header-<file>-<sheet>, read by _row_picks
+    return blocks
+
+
+def _fix_blocks(store: TransformStore) -> list[dict]:
+    """The mixed columns of the staged files, for the fix screen."""
+    return [
+        odd_block(
+            fix.key, fix.column, fix.kind, fix.bad_values, TRANSFORM_CHOICES, where=fix.file_name
+        )
+        for fix in store.fixes()
+    ]
 
 
 def _row_picks(post) -> dict[tuple[int, int], tuple[int | None, int]]:
@@ -435,7 +426,7 @@ def _load_checked_files(request, store: TransformStore, upload_id: str, picks) -
         response = render(
             request,
             "transform_data/partials/upload_fix.html",
-            {"staged": store.staged, "fixes": store.fixes()},
+            {"staged": store.staged, "fixes": _fix_blocks(store)},
         )
         response["HX-Retarget"] = "#upload-dialog-body"  # replace the preview, not its error
         response["HX-Reswap"] = "innerHTML"

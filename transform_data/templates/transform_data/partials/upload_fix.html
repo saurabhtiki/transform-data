@@ -1,5 +1,6 @@
 {% comment %} Step 2 of a file upload, only when needed: columns that are mostly numbers (or dates, or
-   yes / no) but hold a few other values, like "N/A" or "-". The user decides what they become. {% endcomment %}
+   yes / no) but hold a few other values, like "N/A" or "-". The user decides what they become.
+   Each column is partials/odd_values.html. {% endcomment %}
 <h3 class="text-lg font-semibold">Fix a few odd values</h3>
 <p class="mt-1 text-sm text-base-content/70">These columns are almost all numbers (or dates), but a few cells hold something else. As they are, the column stays text, so you can't add it up. Choose what to do with those cells.</p>
 
@@ -7,26 +8,7 @@
       x-data="{ busy: false }" @htmx:before-request="busy = true" @htmx:after-request="busy = false">
   {% csrf_token %}<input type="hidden" name="staged_id" value="{{ staged.staged_id }}">
   {% for fix in fixes %}
-  <fieldset class="rounded-box border border-base-300 p-3">
-    <legend class="px-1 text-sm"><b>{{ fix.column }}</b> <span class="text-xs text-base-content/60">in {{ fix.file_name }}</span></legend>
-    <p class="text-sm">Mostly {{ fix.kind_words }}, but these values are not:</p>
-    <div class="mt-1 flex flex-wrap gap-1">
-      {% for text, times in fix.bad_values %}<span class="badge badge-warning badge-soft font-mono" title="Appears {{ times }} time{{ times|pluralize }}">{{ text }} <span class="opacity-60">×{{ times }}</span></span>{% endfor %}
-    </div>
-    <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm">
-      <label class="flex cursor-pointer items-center gap-2" title="Those cells become empty; the column becomes {{ fix.kind_words }}. Blanks are left out of totals and averages.">
-        <input type="radio" class="radio radio-sm radio-primary" name="{{ fix.key }}" value="blank" checked> Make them blank
-      </label>
-      {% if fix.kind == "number" %}
-      <label class="flex cursor-pointer items-center gap-2" title="Those cells become 0. Note: a 0 counts in averages, a blank does not.">
-        <input type="radio" class="radio radio-sm radio-primary" name="{{ fix.key }}" value="zero"> Make them 0
-      </label>
-      {% endif %}
-      <label class="flex cursor-pointer items-center gap-2" title="Leave every value as it is; the column stays text">
-        <input type="radio" class="radio radio-sm" name="{{ fix.key }}" value="keep"> Keep as text
-      </label>
-    </div>
-  </fieldset>
+    {% include "transform_data/partials/odd_values.html" with fix=fix %}
   {% endfor %}
   <div class="upload-fix-error"></div>
   <div class="modal-action mt-0">

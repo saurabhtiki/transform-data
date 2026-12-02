@@ -1,6 +1,5 @@
 {% comment %} Step 1 of a file upload: check the rows. Pick the header row and how many rows to skip at
-   the bottom, per CSV file or Excel sheet, then Load. {% endcomment %}
-{% load humanize %}
+   the bottom, per CSV file or Excel sheet, then Load. Each sheet is partials/row_picker.html. {% endcomment %}
 <h3 class="text-lg font-semibold" title="Drag the bottom-right corner of this box to make it bigger or smaller">Check your rows</h3>
 <p class="mt-1 text-sm text-base-content/70">Click the row that has the <b>column names</b>. Rows above it (like a report title) are skipped. If the last rows are totals, skip them too.</p>
 
@@ -14,53 +13,7 @@
   {% csrf_token %}<input type="hidden" name="upload_id" value="{{ pending.upload_id }}">
 
   {% for sheet in sheets %}
-  <section class="rounded-box border border-base-300"
-           x-data="{ header: {{ sheet.suggested_header }}, skip: 0, shown: {{ sheet.shown_count }}, top: {{ sheet.top_count }}, hidden: {{ sheet.hidden_rows }},
-                     struck(index) { return this.skip > 0 && index >= this.shown - this.skip && (this.hidden === 0 || index >= this.top) } }">
-    <header class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-base-300 bg-base-200/50 px-3 py-2">
-      <p class="min-w-0 flex-1 truncate text-sm font-medium" title="{{ sheet.file_name }}{% if sheet.sheet %} › {{ sheet.sheet }}{% endif %}">
-        📄 {{ sheet.file_name }}{% if sheet.sheet %} <span class="text-base-content/60">› sheet</span> {{ sheet.sheet }}{% endif %}
-        <span class="ml-1 text-xs font-normal text-base-content/60">{{ sheet.row_count|intcomma }} rows</span>
-      </p>
-      <input type="hidden" name="header-{{ sheet.key }}" :value="header">
-      <span class="text-xs" title="The row with the column names. Click a row below to change it.">Header: <b>row <span x-text="header"></span></b></span>
-      <label class="flex items-center gap-1 whitespace-nowrap text-xs" title="How many rows to drop at the end, e.g. 1 to drop a Total row. Blank rows are not counted.">
-        Skip last
-        <input type="number" name="skip-{{ sheet.key }}" x-model.number="skip" min="0" max="{{ sheet.row_count|add:'-1' }}" class="input input-xs w-16">
-        rows
-      </label>
-    </header>
-    <div class="max-h-[55vh] overflow-auto">
-      <table class="table table-xs table-pin-rows">
-        <tbody>
-          {% for row in sheet.top_rows %}
-          <tr class="cursor-pointer hover:bg-base-200" @click="header = {{ row.number }}"
-              :class="{ 'bg-primary/10 font-semibold': header === {{ row.number }}, 'text-base-content/40': header > {{ row.number }}, 'line-through opacity-40': struck({{ row.index }}) }"
-              title="Click to use row {{ row.number }} as the column names">
-            <td class="w-8"><input type="radio" class="radio radio-xs radio-primary" name="pick-{{ sheet.key }}" value="{{ row.number }}" x-model.number="header" aria-label="Row {{ row.number }} is the header"></td>
-            <th class="w-10 text-right font-mono text-base-content/50">{{ row.number }}</th>
-            {% for cell in row.cells %}<td class="max-w-[14rem] truncate" title="{{ cell }}">{{ cell }}</td>{% endfor %}
-            <td class="w-20 text-right text-[0.65rem] uppercase tracking-wide">
-              <span class="badge badge-primary badge-xs" x-show="header === {{ row.number }}" x-cloak>header</span>
-              <span class="text-base-content/60" x-show="header > {{ row.number }}" x-cloak>skipped</span>
-            </td>
-          </tr>
-          {% endfor %}
-          {% if sheet.hidden_rows > 0 %}
-          <tr><td colspan="{{ sheet.width|add:3 }}" class="bg-base-200/60 text-center text-xs text-base-content/60">⋯ {{ sheet.hidden_rows|intcomma }} more rows ⋯</td></tr>
-          {% endif %}
-          {% for row in sheet.bottom_rows %}
-          <tr :class="{ 'line-through opacity-40': struck({{ row.index }}) }">
-            <td class="w-8"></td>
-            <th class="w-10 text-right font-mono text-base-content/50">{{ row.number }}</th>
-            {% for cell in row.cells %}<td class="max-w-[14rem] truncate" title="{{ cell }}">{{ cell }}</td>{% endfor %}
-            <td class="w-20 text-right text-[0.65rem] uppercase tracking-wide"><span class="text-base-content/60" x-show="struck({{ row.index }})" x-cloak>skipped</span></td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
+    {% include "transform_data/partials/row_picker.html" with header_name="header-"|add:sheet.key skip_name="skip-"|add:sheet.key %}
   {% endfor %}
 
   {% for file in pending.files %}{% if not file.previews %}
