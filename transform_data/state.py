@@ -184,6 +184,18 @@ class AiCandidate:
         return _expired(self.made_at)
 
 
+@dataclass
+class HostLink:
+    """Set when a host app (e.g. FinData) opened this page with its tables and recipe.
+    The page then shows "Use this table in <name>" and hides adding / removing tables."""
+
+    name: str  # "FinData"
+    context: dict  # handed back to the host's RETURN_HOOK as it was given
+    cancel_url: str
+    recipe_name: str = ""
+    output: str = ""  # the table picked last time, pre-selected
+
+
 class StepRefused(Exception):
     """The step can't be added. The message is shown to the user as it is. `index` = the
     position of the step that failed on the data, when one did."""
@@ -205,6 +217,7 @@ class TransformStore(DataStore):
         self._staged: StagedLoad | None = None
         # The tables a loaded recipe expects, to show what is still missing.
         self.recipe_tables: list[PipelineTable] = []
+        self.host: HostLink | None = None
         # Transform with AI: provider, key and model. In memory only (never the session
         # database, never logged); gone when this store is discarded.
         self.ai_settings: AiSettings | None = None
@@ -716,6 +729,20 @@ class TransformStore(DataStore):
             self._run()
         return names
 
+    def start_for_host(
+        self, tables: dict, steps: list[TransformStep], host: HostLink
+    ) -> list[StepOutcome]:
+        """Replace everything with the host's tables (label → pandas table) and steps.
+        Steps that can't run are kept; `failed` says which one stopped."""
+        with self.lock:
+            self.uploads = {
+                label: NamedFrame(name=label, frame=frame, origin="upload", source_label=label)
+                for label, frame in tables.items()
+            }
+            self.steps, self.recipe_tables, self.host = list(steps), [], host
+            self._run()
+            return self.outcomes
+
     def remove_upload(self, name: str) -> None:
         """Remove an uploaded table. Refused while a step reads it."""
         with self.lock:
@@ -871,7 +898,7 @@ class TransformStore(DataStore):
         with self.lock:
             self.uploads, self.result, self.steps, self.outcomes = {}, {}, [], []
             self._pending = self._pending_files = self._staged = None
-            self.recipe_tables = []
+            self.recipe_tables, self.host = [], None
             self.ai_settings = self._ai_candidate = self.ai_proposal = None
             self.ai_chat, self.ai_ask_options = [], {}
         super().close()  # closes DuckDB, staged tables and all

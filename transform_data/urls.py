@@ -38,4 +38,6 @@ urlpatterns = [
     path("recipe/load/", views.recipe_load, name="recipe_load"),
     path("recipe/open/", views.recipe_open, name="recipe_open"),
     path("recipe/template/", views.recipe_template, name="recipe_template"),
+    path("host/return/", views.host_return, name="host_return"),
+    path("host/cancel/", views.host_cancel, name="host_cancel"),
 ]

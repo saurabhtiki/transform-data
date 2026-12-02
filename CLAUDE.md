@@ -4,4 +4,4 @@ Scope: `docs/project.md`. Current plan: `docs/plan.md`. Loading + formulas live 
 `transform_data/engine` is ported from the Streamlit prototype; keep it Django-free.
 
 # Current phase
-Phase 5 done (A setup, B suggest + review + accept, C chat, one-click answers, one auto-retry, follow-ups). 1159 tests.
+Phase 5 done (AI). Host hand-off added for FinData Phase 10: `recipes.run_recipe` (Django-free, inputs by table name) and `host.open_for_host` + RETURN_HOOK. 1171 tests.

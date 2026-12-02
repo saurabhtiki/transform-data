@@ -10,7 +10,7 @@
       <h1 class="text-2xl font-semibold tracking-tight">Transform data</h1>
       <p class="text-base-content/70">Upload files, add steps to clean and reshape them, then download Excel or JSON.</p>
     </div>
-    {% if tables %}
+    {% if tables and not host %}
     <div class="flex flex-wrap items-center gap-2">
       <div class="dropdown dropdown-end">
         <div tabindex="0" role="button" class="btn btn-sm" title="A recipe is your list of steps (no data). Save it once, load it next month on new files to repeat the same work.">Recipe ▾</div>
@@ -38,6 +38,33 @@
     </div>
     {% endfor %}
   </div>
+  {% endif %}
+
+  {% if host and tables %}
+  {# ---------- opened from a host app: send one table back ---------- #}
+  <section class="card border border-primary/40 bg-primary/5">
+    <form method="post" class="card-body flex-col gap-3 p-4 sm:flex-row sm:items-end">
+      {% csrf_token %}
+      <div class="min-w-0 flex-1">
+        <h2 class="font-semibold">Opened from {{ host.name }}</h2>
+        <p class="text-sm text-base-content/70">Clean the tables with steps. Then pick the <b>one</b> table {{ host.name }} should load. The other tables are helpers: used by the steps, not loaded. Your steps are saved as the recipe for next time.</p>
+      </div>
+      <label class="fieldset min-w-56 py-0">
+        <span class="fieldset-legend pt-0">Table to load</span>
+        <select name="output" class="select select-sm w-full" title="The table {{ host.name }} loads. Usually the last step's answer.">
+          {% for table in tables %}<option value="{{ table.name }}" {% if table.name == host.output or not host.output and table.name == current.name %}selected{% endif %}>{{ table.name }} ({{ table.frame|length|intcomma }} rows)</option>{% endfor %}
+        </select>
+      </label>
+      <div class="flex gap-2">
+        <button class="btn btn-ghost btn-sm" formaction="{% url 'transform_data:host_cancel' %}" formnovalidate onclick="return confirm('Leave without sending a table? Your steps here are not saved.')" title="Go back to {{ host.name }} without changing anything">Cancel</button>
+        {% if store.failed %}
+        <span class="tooltip tooltip-left" data-tip="Step {{ store.failed.index|add:1 }} stops. Fix or undo it first."><button type="button" class="btn btn-primary btn-sm" disabled>Use this table in {{ host.name }}</button></span>
+        {% else %}
+        <button class="btn btn-primary btn-sm" formaction="{% url 'transform_data:host_return' %}" title="Send the picked table to {{ host.name }} and save these steps as its recipe">Use this table in {{ host.name }}</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
   {% endif %}
 
   {% if not tables %}
@@ -107,7 +134,7 @@
                 hx-target="#profile-dialog-body" hx-on::after-request="profile_dialog.showModal()">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4" aria-hidden="true"><path d="M15.5 2A1.5 1.5 0 0 0 14 3.5v13a1.5 1.5 0 0 0 1.5 1.5h1a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 16.5 2h-1ZM9.5 6A1.5 1.5 0 0 0 8 7.5v9A1.5 1.5 0 0 0 9.5 18h1a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 10.5 6h-1ZM3.5 10A1.5 1.5 0 0 0 2 11.5v5A1.5 1.5 0 0 0 3.5 18h1A1.5 1.5 0 0 0 6 16.5v-5A1.5 1.5 0 0 0 4.5 10h-1Z"/></svg>
               </button>
-              {% if table.origin == "upload" %}
+              {% if table.origin == "upload" and not host %}
               <form method="post" action="{% url 'transform_data:remove_table' %}" onsubmit="return confirm('Remove the table “{{ table.name|escapejs }}”?')">
                 {% csrf_token %}<input type="hidden" name="name" value="{{ table.name }}">
                 <button class="btn btn-ghost btn-xs" title="Remove this table you added" aria-label="Remove {{ table.name }}">✕</button>
@@ -117,10 +144,14 @@
             {% endfor %}
           </ul>
           <p class="text-xs text-base-content/60">📄 file{% if "sql" in sources %} · 🗄️ database{% endif %}{% if "api" in sources %} · 🌐 web API{% endif %} · ✨ made by a step · rows × columns</p>
+          {% if host %}
+          <p class="text-xs text-base-content/60">To add or change an input table, go back to {{ host.name }} (Cancel) and change its inputs there.</p>
+          {% else %}
           <details class="collapse collapse-arrow rounded-field border border-base-300">
             <summary class="collapse-title min-h-0 py-2 text-sm font-medium">Add more data</summary>
             <div class="collapse-content">{% include "transform_data/partials/add_data.html" %}</div>
           </details>
+          {% endif %}
         </div>
       </section>
 

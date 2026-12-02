@@ -62,12 +62,13 @@ def default_download_names(store: TransformStore) -> list[str]:
 # ---------- recipes ----------
 
 
-def recipe_dict(store: TransformStore, name: str = "") -> dict:
+def recipe_dict(store: TransformStore, name: str = "", outputs: list[str] | None = None) -> dict:
+    """The steps as a recipe (no data). `outputs` default: the tables the steps made."""
     pipeline = capture(
         name,
         upload_workspace=store.uploads,
         steps=store.steps,
-        outputs=default_download_names(store),
+        outputs=default_download_names(store) if outputs is None else outputs,
     )
     payload = json.loads(to_json(pipeline))
     # A recipe file carries its own name (the Streamlit app kept it in a database column).

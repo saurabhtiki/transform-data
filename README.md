@@ -20,6 +20,20 @@ Your Tailwind build must scan `transform_data/templates` and `transform_data/*.p
 
 The server must run as **one process** (threads are fine): each user's data lives in that process's memory.
 
+## Use it from another app (host)
+A host app can run a saved recipe without the page, or open the page with its own tables
+and get one cleaned table back (FinData does both):
+```python
+from transform_data.recipes import run_recipe, RecipeFailed
+table = run_recipe(recipe, {"Salary master": df1, "Attendance": df2})  # matched by table name
+
+from transform_data.host import open_for_host
+return redirect(open_for_host(request, tables, recipe, host_name="FinData",
+                              context={"upload": 12}, cancel_url="/back/"))
+# settings: TRANSFORM_DATA["RETURN_HOOK"] = "myapp.recipes.take_output"
+#   take_output(request, recipe, table, context) -> next URL  (raise host.HostRefused to refuse)
+```
+
 ## Run the demo
 ```
 uv sync

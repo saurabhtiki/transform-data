@@ -34,6 +34,7 @@ from .engine.params import ParamKind, visible_params
 from .engine.pipeline import step_headline, validate_step
 from .engine.registry import get_operation
 from .engine.workspace import columns_of, name_key
+from .host import HostRefused
 from .profile import table_profile as profile_of
 from .state import StepRefused, TransformStore, registry
 from .step_form import build_form, picker_groups, read_step
@@ -98,6 +99,7 @@ def home(request):
         "db_ports": DEFAULT_PORTS,
         "recipe_needs": downloads.recipe_needs(store) if store else [],
         "ai_on": bool(conf.get("AI_PROVIDERS")),
+        "host": store.host if store else None,
     }
     if current is not None:
         table = _preview_table(request, current)
@@ -1392,3 +1394,54 @@ def _apply_recipe(request, store: TransformStore, text: str):
         )
     last = store.outcomes[-1].output_name if store.outcomes else ""
     return _home(last)
+
+
+# ---------- a host app opened this page (host.py) ----------
+
+
+@require_POST
+def host_return(request):
+    """Hand the picked table and the recipe to the host's RETURN_HOOK, then go where it says."""
+    store = _store(request)
+    host = store.host if store else None
+    hook = conf.get("RETURN_HOOK")
+    if host is None or not hook:
+        logger.info("Host return refused: no host link (or no RETURN_HOOK)")
+        messages.error(request, "This page was not opened from another app (or it timed out).")
+        return _home()
+    name = request.POST.get("output", "")
+    table = store.table(name)
+    if table is None:
+        logger.info("Host return refused: no table %r", name)
+        messages.error(request, "Pick the table to use.")
+        return _home()
+    failed = store.failed
+    if failed is not None:
+        logger.info("Host return refused: step %s fails", failed.index + 1)
+        messages.error(
+            request,
+            f"Step {failed.index + 1} stops ({failed.message}). Fix or undo it first.",
+        )
+        return _home(table.name)
+    recipe = downloads.recipe_dict(store, host.recipe_name, outputs=[table.name])
+    try:
+        url = import_string(hook)(request, recipe, table.frame.copy(), dict(host.context))
+    except HostRefused as error:
+        logger.info("Host refused the table: %s", error)
+        messages.error(request, str(error))
+        return _home(table.name)
+    except Exception as error:  # the host's own code
+        logger.exception("RETURN_HOOK failed")
+        messages.error(request, f"The table could not be sent to {host.name} ({error}).")
+        return _home(table.name)
+    registry.clear(request)  # done: the host has the table and the recipe
+    return redirect(url)
+
+
+@require_POST
+def host_cancel(request):
+    """Leave without sending anything back; the tables here are cleared."""
+    store = _store(request)
+    url = store.host.cancel_url if store and store.host else reverse("transform_data:home")
+    registry.clear(request)
+    return redirect(url)

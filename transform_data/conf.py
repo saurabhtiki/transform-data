@@ -23,6 +23,9 @@ DEFAULTS = {
     "RECIPE_SAVE": None,
     "RECIPE_LOAD": None,
     "RECIPE_MAX_KB": 512,
+    # A host app that opens this page with its own tables (transform_data.host) gets the
+    # chosen table back here: "myapp.recipes.take_output" → see host.py.
+    "RETURN_HOOK": None,
     # Where data can come from: tabs on the "Add data" box. Drop one to hide it,
     # e.g. ("file",) for files only.
     "SOURCES": ("file", "sql", "api"),
