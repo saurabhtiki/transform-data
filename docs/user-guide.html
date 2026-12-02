@@ -96,7 +96,7 @@
 </header>
 
 <div class="flow" aria-label="How it works">
-  <span>1. Upload</span><i>→</i><span>2. Add steps</span><i>→</i><span>3. Check preview</span><i>→</i><span>4. Download</span>
+  <span>1. Upload</span><i>→</i><span>2. Add steps (or ask ✨ AI)</span><i>→</i><span>3. Check preview</span><i>→</i><span>4. Download</span>
 </div>
 
 <nav class="toc">
@@ -106,6 +106,7 @@
     <li><a href="#screen">Know the screen</a></li>
     <li><a href="#profile">Look inside a table</a></li>
     <li><a href="#step">Add a step</a></li>
+    <li><a href="#ai">✨ Transform with AI</a></li>
     <li><a href="#fix">Edit or undo a step</a></li>
     <li><a href="#download">Download the result</a></li>
     <li><a href="#recipe">Save steps as a recipe</a></li>
@@ -212,6 +213,49 @@
   </div>
   <p>Keep adding steps. They run <b>in order</b>, top to bottom, so each step works on the result of the one before.</p>
   <div class="note"><b>Colours in the step list</b><b style="display:inline;color:var(--warn)">Orange</b> = it worked but there is a warning to read. <b style="display:inline;color:#d04545">Red</b> = the step failed; read the message under it and fix the step.</div>
+</section>
+
+<!-- AI -->
+<section class="step" id="ai">
+  <h2><span class="num">✨</span> Transform with AI (type what you want)</h2>
+  <p>Don't want to pick steps yourself? Just <b>say what you want in plain English</b>. The AI suggests steps, you check them, and nothing changes until you click <b>Accept</b>. The AI never touches your data on its own.</p>
+  <div class="example"><b>Example</b>You type: <code>total salary = basic + DA + HRA</code>. The AI suggests one step: <b>Add a calculated column</b> named <i>Total Salary</i> with the formula <code>[Basic] + [DA] + [HRA]</code>.</div>
+
+  <h3>A. One-time setup</h3>
+  <ol class="do">
+    <li>Load at least one table, then click <span class="btn">✨ Transform with AI</span> (next to <b>+ Add a step</b>).</li>
+    <li>Pick the <b>provider</b>: <b>Claude</b>, <b>Gemini</b> or <b>OpenAI-compatible</b> (ChatGPT, or a program on your own computer like Ollama / LM Studio, or your company's address).</li>
+    <li>For OpenAI-compatible, type the <b>Base URL</b>. Then paste your <b>API key</b>.</li>
+    <li>Click <b>Test connection</b>. If something is wrong you get a plain message, like “Claude says the key is not valid”.</li>
+    <li>Pick a <b>model</b> from the list and click <b>Save</b>.</li>
+  </ol>
+  <div class="tip"><b>Your key is private</b>It is kept in memory for this visit only, never saved in the database, and always shown as <code>••••••••</code>. <b>Start over</b>, logging out or going idle clears it. Use <b>Change</b> to switch provider or model, or <b>Forget key</b> to remove it.</div>
+
+  <h3>B. Ask and review</h3>
+  <ol class="do">
+    <li>Type your request in the box. Type <code>@</code> to pick a column name; it is inserted as <code>[Column]</code>.</li>
+    <li>Optional: <b>📌 Pin columns</b> to tell the AI exactly which columns matter.</li>
+    <li>Click <span class="btn">✨ Suggest steps</span>. Wait for “Thinking…” (click <b>Cancel</b> to stop waiting).</li>
+    <li>Read the suggested steps. Each one shows the AI's explanation and <b>Uses: Basic, DA, HRA</b>:
+      <ul>
+        <li>Picked the wrong column? Change it in the dropdown.</li>
+        <li><b>Edit</b> opens the usual step form. <b>Remove</b> drops that step.</li>
+        <li>A red message means that step can't run yet; fix or remove it.</li>
+      </ul>
+    </li>
+    <li>Click <span class="btn">Accept 1 step</span>. The steps are added at the end of your step list, <b>all or none</b>. Or click <b>← Change request</b> to rewrite your request.</li>
+  </ol>
+
+  <h3>C. Chat, questions and follow-ups</h3>
+  <ul class="do">
+    <li><b>Questions:</b> if your request is unclear, the AI asks and shows buttons. Example: “Which salary? <span class="btn ghost">Basic</span> <span class="btn ghost">Gross</span>”. Click one and new suggestions appear straight away.</li>
+    <li><b>Follow-ups:</b> under the suggested steps is a box <b>Change something?</b>. Type <code>use only DA and HRA</code> or <code>call it Profit</code> and click Send. The AI updates the list (your edits are kept).</li>
+    <li><b>Chat memory:</b> the last 10 messages are shown above the box so you can see the conversation. <b>New chat</b> clears them (your AI settings stay).</li>
+    <li><b>Mistakes fixed for you:</b> if the AI names a column that doesn't exist, the app tells it once and uses its second answer. If it is still wrong you see the step in red, never a silent error.</li>
+  </ul>
+
+  <div class="note"><b>What the AI sees</b>Your column names, whether each is number / date / text, your existing steps, and (if the box <b>Send the first 5 rows of each table</b> is ticked) a few sample rows. A line under the box always tells you. Untick it if the rows are private. The AI only gets that, never your full data. It can only suggest the same steps you can add by hand (see <a href="#types">All step types</a>).</div>
+  <div class="tip"><b>Tip</b>Be specific, and name your columns. “Add a Profit column = Sales minus Cost” works better than “do profit”. Accepted AI steps behave like any other step: you can Undo them, and they are saved in a recipe.</div>
 </section>
 
 <!-- 5 -->
@@ -333,6 +377,12 @@
     <dd>Open the 📊 profile. Check the columns are the right type and have no extra spaces. Use <b>Trim spaces</b> or <b>Change column type</b> first.</dd>
     <dt>Where did my data go?</dt>
     <dd>Data is cleared when you log out or leave the page idle for a while. Save a <b>recipe</b> so you can redo the steps quickly.</dd>
+    <dt>Is the AI safe to use? Does it change my data?</dt>
+    <dd>It only suggests steps. Nothing changes until you click <b>Accept</b>. Your API key stays in memory for the visit, and only column names (plus sample rows, if ticked) are sent to the AI.</dd>
+    <dt>Which AI should I use?</dt>
+    <dd>Any of Claude, Gemini or an OpenAI-compatible one. For fully private use, run a program like Ollama on your own computer and choose OpenAI-compatible with its address. Your administrator may have switched some providers off.</dd>
+    <dt>The AI button says “Test connection” failed.</dt>
+    <dd>Read the message. Usually the key is wrong, the Base URL is mistyped, the account has no credit, or the AI took more than 60 seconds to answer.</dd>
     <dt>Does a recipe contain my data?</dt>
     <dd>No, only the list of steps. It is safe to share.</dd>
   </dl>
