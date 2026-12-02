@@ -23,7 +23,6 @@ import pandas as pd
 
 from transform_data.engine import ops_aggregate, ops_clean, ops_columns, ops_combine, ops_derive, ops_rows
 from transform_data.engine.exceptions import InvalidOperationError
-from transform_data.engine.ops_common import AGGREGATIONS
 from transform_data.engine.params import InputRole, ParamKind, ParamSpec
 
 logger = logging.getLogger(__name__)
@@ -496,7 +495,7 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
         operation="groupby_aggregate",
         label="Group and total",
         category=CATEGORY_AGGREGATE,
-        summary="One row per group, with a total, average or count worked out for each.",
+        summary="One row per group, with totals, averages, counts or earliest / latest dates worked out for each.",
         inputs=(SOURCE_ROLE,),
         params=(
             ParamSpec(
@@ -504,22 +503,14 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
                 label="Group by",
                 kind=ParamKind.COLUMNS,
                 from_role="source",
-                help="One row comes out for each different combination of these columns, such as customer.",
+                help="One row comes out for each different combination of these columns, such as customer. They come out in the order you tick them, e.g. Country then City - use the arrows to change it.",
             ),
             ParamSpec(
-                name="value_columns",
+                name="calculations",
                 label="Calculate",
-                kind=ParamKind.COLUMNS,
+                kind=ParamKind.COLUMN_AGGREGATIONS,
                 from_role="source",
-                help="The columns to work out a figure from, such as amount.",
-            ),
-            ParamSpec(
-                name="aggregation",
-                label="Calculation",
-                kind=ParamKind.CHOICE,
-                choices=tuple(AGGREGATIONS),
-                default="sum",
-                help="sum adds them up, mean averages them, count counts the filled values, count_distinct counts the different ones.",
+                help="One row per figure: a column and what to work out. The same column can have several rows, such as smallest and largest Price. Text columns can be counted; date columns can give the earliest or latest.",
             ),
             ParamSpec(
                 name="include_row_count",
@@ -559,19 +550,11 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
                 help="Each different value in this column becomes a column of its own, such as month.",
             ),
             ParamSpec(
-                name="value_column",
+                name="calculations",
                 label="Values",
-                kind=ParamKind.COLUMN,
+                kind=ParamKind.COLUMN_AGGREGATIONS,
                 from_role="source",
-                help="The column to work out for each cell, such as amount.",
-            ),
-            ParamSpec(
-                name="aggregation",
-                label="Calculation",
-                kind=ParamKind.CHOICE,
-                choices=tuple(AGGREGATIONS),
-                default="sum",
-                help="What to do when several rows land in the same cell.",
+                help="What fills each cell: a column and what to work out when several rows land in the same cell. Add more rows for more figures, such as sum of Total and largest Price.",
             ),
         ),
         default_output="new",
@@ -629,7 +612,7 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
         operation="rank_within_group",
         label="Rank rows",
         category=CATEGORY_AGGREGATE,
-        summary="Number the rows 1, 2, 3 by any column - overall, or starting again for each group.",
+        summary="Number the rows 1, 2, 3 by a number or date column - overall, or starting again for each group.",
         inputs=(SOURCE_ROLE,),
         params=(
             ParamSpec(
@@ -637,15 +620,16 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
                 label="Rank by",
                 kind=ParamKind.COLUMN,
                 from_role="source",
-                help="The column that decides the order, such as sales.",
+                column_kinds=("number", "date"),
+                help="A number or date column that decides the order, such as sales or invoice date. Text columns can't be ranked - use Sort rows for A-Z.",
             ),
             ParamSpec(
                 name="ascending",
-                label="Smallest first",
+                label="Smallest / oldest first",
                 kind=ParamKind.BOOLEAN,
                 required=False,
                 default=False,
-                help="Off means the biggest value is rank 1, which is what 'top 10' usually means.",
+                help="Off means the biggest number or newest date is rank 1, which is what 'top 10' or 'latest' usually means.",
             ),
             ParamSpec(
                 name="group_by",
@@ -731,30 +715,24 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
         operation="filter_rows",
         label="Filter rows",
         category=CATEGORY_FILTER,
-        summary="Keep only the rows that match a test - or throw those rows away.",
+        summary="Keep only the rows that pass one or more tests - or throw those rows away.",
         inputs=(SOURCE_ROLE,),
         params=(
             ParamSpec(
-                name="column",
-                label="Column",
-                kind=ParamKind.COLUMN,
+                name="conditions",
+                label="Tests",
+                kind=ParamKind.CONDITIONS,
                 from_role="source",
-                help="The column the test looks at.",
+                help="One row per test. The tests offered fit the column: text (contains, starts with ...), numbers (greater than, between ...) or dates (before, after, between ...). Text tests ignore capitals.",
             ),
             ParamSpec(
-                name="comparison",
-                label="Test",
+                name="match",
+                label="Keep a row when it passes",
                 kind=ParamKind.CHOICE,
-                choices=tuple(ops_rows.COMPARISONS),
-                default="is",
-                help="How to compare. Text tests ignore capitals, so 'north' matches 'North'.",
-            ),
-            ParamSpec(
-                name="value",
-                label="Value",
-                kind=ParamKind.TEXT,
+                choices=tuple(ops_rows.MATCH_CHOICES),
+                default=ops_rows.MATCH_CHOICES[0],
                 required=False,
-                help="What to compare against. For 'is one of', separate the values with commas. Not needed for 'is blank' or 'is not blank'.",
+                help="All tests (AND): every test must pass, e.g. City is Delhi AND Amount > 1000. Any one test (OR): one is enough, e.g. City is Delhi OR City is Mumbai.",
             ),
             ParamSpec(
                 name="remove_matching",
@@ -780,19 +758,11 @@ OPERATION_REGISTRY: dict[str, OperationSpec] = {
         inputs=(SOURCE_ROLE,),
         params=(
             ParamSpec(
-                name="columns",
+                name="order",
                 label="Sort by",
-                kind=ParamKind.COLUMNS,
+                kind=ParamKind.COLUMN_ORDER,
                 from_role="source",
-                help="The first column decides the order; later ones break ties.",
-            ),
-            ParamSpec(
-                name="ascending",
-                label="Smallest / A-Z first",
-                kind=ParamKind.BOOLEAN,
-                required=False,
-                default=True,
-                help="Off puts the largest, or Z, first. Number columns sort as numbers, so 9 comes before 10.",
+                help="One row per column, each with its own direction. The top row decides the order; the rows below break ties (Invoice No, then Date, then Name). Numbers sort as numbers and dates as dates.",
             ),
         ),
         default_output="in_place",

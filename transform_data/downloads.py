@@ -1,5 +1,7 @@
 """What the user takes away: the tables as Excel or JSON, and the recipe (steps, no data)."""
 
+import csv
+import io
 import json
 import logging
 
@@ -86,4 +88,61 @@ def read_recipe(text: str) -> SavedPipeline:
 def missing_tables(store: TransformStore, pipeline: SavedPipeline) -> list[str]:
     """Tables the recipe's steps read that aren't loaded now."""
     loaded = {name_key(name) for name in store.uploads}
-    return [table.name for table in pipeline.tables if name_key(table.name) not in loaded]
+    return [
+        table.name + _source_hint(table.file_name)
+        for table in pipeline.tables
+        if name_key(table.name) not in loaded
+    ]
+
+
+def _source_hint(file_name: str) -> str:
+    """Where a recipe's table came from, read off its label: "orders (from a database)"."""
+    if file_name.startswith("sql:"):
+        return " (from a database)"
+    if file_name.startswith("api:"):
+        return " (from a web API)"
+    return ""
+
+
+def recipe_needs(store: TransformStore) -> list[dict]:
+    """The loaded recipe's tables, while one is missing or lacks a column, e.g.
+    {"name": "Invoice", "icon": "🗄️", "source": "erp on db1 - Invoice", "loaded": False,
+     "columns": [{"name": "Amount", "missing": False}, …]}. [] when all are here."""
+    needs, complete = [], True
+    for table in store.recipe_tables:
+        held = next(
+            (t for n, t in store.uploads.items() if name_key(n) == name_key(table.name)), None
+        )
+        have = {str(column) for column in held.frame.columns} if held is not None else set()
+        columns = [
+            {"name": column, "missing": held is not None and column not in have}
+            for column in table.columns
+        ]
+        complete &= held is not None and not any(column["missing"] for column in columns)
+        label = table.source_label()
+        icon, source = "📄", label
+        for prefix, prefix_icon in (("sql:", "🗄️"), ("api:", "🌐")):
+            if label.startswith(prefix):
+                icon, source = prefix_icon, label.removeprefix(prefix).strip()
+        needs.append(
+            {
+                "name": table.name,
+                "icon": icon,
+                "source": source,
+                "loaded": held is not None,
+                "columns": columns,
+                "missing_columns": [c["name"] for c in columns if c["missing"]],
+            }
+        )
+    return [] if complete else needs
+
+
+def header_csv(columns: list[str]) -> str:
+    """A CSV with only the header row (with a BOM, so Excel reads non-English names).
+    A name starting with = + - @ gets a leading ' so Excel shows it instead of running it
+    (a recipe file may come from someone else)."""
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow(
+        f"'{name}" if name[:1] in ("=", "+", "-", "@", "\t", "\r") else name for name in columns
+    )
+    return "\ufeff" + buffer.getvalue()

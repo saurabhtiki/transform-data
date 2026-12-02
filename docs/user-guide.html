@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transform Data Guide</title>
+<style>
+  :root {
+    --bg: #f7f6f2; --card: #ffffff; --ink: #1f2328; --muted: #5d6470; --line: #e3e1da;
+    --accent: #2f6fdb; --accent-soft: #e8f0fd; --ok: #1f8a4c; --ok-soft: #e6f4ec;
+    --warn: #a86400; --warn-soft: #fdf3e2; --code: #f1efe9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15171a; --card: #1d2024; --ink: #e8e9eb; --muted: #a2a8b1; --line: #30343a;
+      --accent: #6ea2ff; --accent-soft: #1d2a40; --ok: #5cc98a; --ok-soft: #17301f;
+      --warn: #e9a94a; --warn-soft: #33270f; --code: #262a30;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15171a; --card: #1d2024; --ink: #e8e9eb; --muted: #a2a8b1; --line: #30343a;
+    --accent: #6ea2ff; --accent-soft: #1d2a40; --ok: #5cc98a; --ok-soft: #17301f;
+    --warn: #e9a94a; --warn-soft: #33270f; --code: #262a30;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  header h1 { font-size: 2rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  header p { margin: 0; color: var(--muted); font-size: 1.1rem; }
+
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 24px 0 8px; }
+  .flow span { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; font-weight: 600; }
+  .flow i { color: var(--muted); font-style: normal; }
+
+  nav.toc { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 24px 0 32px; }
+  nav.toc b { display: block; margin-bottom: 6px; }
+  nav.toc ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+  nav.toc a { color: var(--accent); text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+  @media (max-width: 560px) { nav.toc ol { columns: 1; } }
+
+  section.step { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 22px 18px; margin-bottom: 20px; }
+  section.step h2 { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; font-size: 1.3rem; }
+  .num { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 1rem; }
+  h3 { font-size: 1.05rem; margin: 18px 0 6px; }
+  p { margin: 8px 0; }
+  ol.do, ul.do { margin: 8px 0; padding-left: 22px; }
+  ol.do li, ul.do li { margin: 4px 0; }
+  code { background: var(--code); padding: 1px 6px; border-radius: 5px; font-size: 0.92em; }
+  .btn { display: inline-block; background: var(--accent); color: #fff; border-radius: 6px; padding: 0 8px; font-size: 0.9em; font-weight: 600; white-space: nowrap; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+
+  .tip, .example, .note { border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+  .tip { background: var(--ok-soft); border-left: 4px solid var(--ok); }
+  .note { background: var(--warn-soft); border-left: 4px solid var(--warn); }
+  .example { background: var(--accent-soft); border-left: 4px solid var(--accent); }
+  .tip b, .note b, .example b { display: block; margin-bottom: 2px; }
+
+  /* little screen sketch */
+  .screen { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 14px 0; font-size: 0.85rem; }
+  .screen .bar { background: var(--code); padding: 6px 10px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .screen .body { display: grid; grid-template-columns: 1fr 2fr; }
+  .screen .col { padding: 10px; border-right: 1px solid var(--line); }
+  .screen .col:last-child { border-right: 0; }
+  .screen .box { border: 1px dashed var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+  .screen .box:last-child { margin-bottom: 0; }
+  .screen .tag { display: inline-block; background: var(--accent); color: #fff; border-radius: 999px; width: 18px; height: 18px; text-align: center; line-height: 18px; font-size: 0.75rem; margin-right: 4px; }
+  @media (max-width: 560px) { .screen .body { grid-template-columns: 1fr; } .screen .col { border-right: 0; border-bottom: 1px solid var(--line); } }
+
+  table.mini { border-collapse: collapse; margin: 8px 0; font-size: 0.9rem; }
+  table.mini th, table.mini td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+  table.mini th { background: var(--code); }
+  .arrow { font-size: 1.3rem; color: var(--muted); padding: 0 8px; }
+  .side { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; overflow-x: auto; }
+
+  .cats { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+  .cat { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .cat h4 { margin: 0 0 4px; font-size: 1rem; }
+  .cat p { margin: 0 0 6px; color: var(--muted); font-size: 0.9rem; }
+  .cat ul { margin: 0; padding-left: 18px; font-size: 0.9rem; }
+
+  dl.faq dt { font-weight: 600; margin-top: 12px; }
+  dl.faq dd { margin: 2px 0 0; color: var(--muted); }
+  footer { color: var(--muted); font-size: 0.9rem; text-align: center; margin-top: 32px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Transform Data: user guide</h1>
+  <p>Clean and reshape your spreadsheets in a few clicks, then download the result.</p>
+</header>
+
+<div class="flow" aria-label="How it works">
+  <span>1. Upload</span><i>→</i><span>2. Add steps</span><i>→</i><span>3. Check preview</span><i>→</i><span>4. Download</span>
+</div>
+
+<nav class="toc">
+  <b>In this guide</b>
+  <ol>
+    <li><a href="#upload">Upload your files</a></li>
+    <li><a href="#screen">Know the screen</a></li>
+    <li><a href="#profile">Look inside a table</a></li>
+    <li><a href="#step">Add a step</a></li>
+    <li><a href="#fix">Edit or undo a step</a></li>
+    <li><a href="#download">Download the result</a></li>
+    <li><a href="#recipe">Save steps as a recipe</a></li>
+    <li><a href="#types">All step types</a></li>
+    <li><a href="#formula">Writing formulas</a></li>
+    <li><a href="#faq">Common questions</a></li>
+  </ol>
+</nav>
+
+<!-- 1 -->
+<section class="step" id="upload">
+  <h2><span class="num">1</span> Add your data (files, database or web API)</h2>
+  <ol class="do">
+    <li>Open the <b>Transform data</b> page.</li>
+    <li>Pick where your data is: the <b>📄 File</b>, <b>🗄️ Database</b> or <b>🌐 Web API</b> card.</li>
+    <li>Click <b>Choose files</b> and pick one or more files. You can use <b>CSV</b>, <b>Excel (.xlsx)</b> or <b>JSON</b>.</li>
+    <li>Click <span class="btn">Upload</span>. A <b>Check your rows</b> window shows the first 10 and last 5 rows of each file (each Excel sheet).</li>
+    <li>Click the row that has the <b>column names</b>. Rows above it, like a report title, are skipped. If the last rows are totals, type how many to skip in <b>Skip last … rows</b>.</li>
+    <li>Click <span class="btn">Load</span>.</li>
+  </ol>
+  <div class="example"><b>Example</b>A ledger export starts with “ABC Ltd – Ledger Report” and “Period: Apr–Mar”, the column names are on row 4, and the last row is “Total”. Click row 4, set <b>Skip last 1 rows</b>, and Load: you get only the real entries.</div>
+  <p><b>Fix a few odd values.</b> If a column is almost all numbers but some cells say <code>N/A</code> or <code>-</code>, you are asked what to do with them: <b>make them blank</b>, <b>make them 0</b>, or <b>keep the column as text</b>. Blank is usually best: totals still work, and averages ignore the blanks. (The same works for date columns with a few odd values, except 0.)</p>
+  <p>Each file becomes a <b>table</b>. If an Excel file has 3 sheets, you get 3 tables.</p>
+  <div class="example"><b>Example</b>You upload <code>sales.csv</code> and <code>customers.xlsx</code>. You now have two tables: <i>sales</i> and <i>customers</i>.</div>
+  <div class="tip"><b>Your data is safe</b>Files are kept in memory only, never saved on the server. They are cleared when you log out or leave the page idle.</div>
+  <p>Need more data later? Open <b>Add more data</b> under “Your tables”.</p>
+  <h3>From a database</h3>
+  <ol class="do">
+    <li>Click the <b>🗄️ Database</b> tab.</li>
+    <li>Pick <b>SQLite file</b> and choose a <code>.db</code> / <code>.sqlite</code> file, <i>or</i> pick <b>Server</b> and type the host, database, user and password.</li>
+    <li>Click <span class="btn">Connect</span> (or <span class="btn">Open</span>). You see the list of tables with their row counts.</li>
+    <li>Tick the tables you want. You can also write one query, e.g. <code>SELECT * FROM orders WHERE year = 2025</code>. It becomes a table called <i>query</i>.</li>
+    <li>Click <span class="btn">Load</span>.</li>
+  </ol>
+  <div class="tip"><b>Read-only</b>Nothing in your database is changed. The password is used once and then forgotten — you type it again next time.</div>
+  <h3>From a web API</h3>
+  <ol class="do">
+    <li>Click the <b>🌐 Web API</b> tab.</li>
+    <li>Paste the web address, e.g. <code>https://api.example.com/orders</code>. If the API needs a key, add a header like <code>Authorization: Bearer abc123</code>.</li>
+    <li>If the records sit deep inside the reply, type where, e.g. <code>data.items</code>. Usually you can leave this blank.</li>
+    <li>Click <span class="btn">Fetch</span>. Each list of records becomes a table.</li>
+  </ol>
+  <p>In “Your tables” the icon shows where a table came from: 📄 file · 🗄️ database · 🌐 web API · ✨ made by a step.</p>
+</section>
+
+<!-- 2 -->
+<section class="step" id="screen">
+  <h2><span class="num">2</span> Know the screen</h2>
+  <p>After uploading, the page has three parts:</p>
+  <div class="screen" aria-label="Sketch of the main screen">
+    <div class="bar"><b>Transform data</b><span><span class="btn ghost">Recipe ▾</span> <span class="btn ghost">Start over</span> <span class="btn">Download</span></span></div>
+    <div class="body">
+      <div class="col">
+        <div class="box"><span class="tag">1</span><b>Your tables</b><br>📄 sales &nbsp; 1,200 × 6<br>📄 customers &nbsp; 300 × 4</div>
+        <div class="box"><span class="tag">2</span><b>Steps</b><br>1. Join sales with customers<br><span class="btn">+ Add a step</span></div>
+      </div>
+      <div class="col"><div class="box" style="height:100%"><span class="tag">3</span><b>Preview</b><br>The rows of the table you clicked on. Search, sort and page through it.</div></div>
+    </div>
+  </div>
+  <ul class="do">
+    <li><b>1 · Your tables</b>: every table you have. Click a name to see it. <b>📄</b> = you uploaded it, <b>✨</b> = a step made it. The numbers mean <i>rows × columns</i>.</li>
+    <li><b>2 · Steps</b>: the list of changes you made, in order.</li>
+    <li><b>3 · Preview</b>: the data of the selected table.</li>
+  </ul>
+  <div class="tip"><b>Not sure what a button does?</b>Hold your mouse over it. Every button shows a short help note.</div>
+</section>
+
+<!-- 3 -->
+<section class="step" id="profile">
+  <h2><span class="num">3</span> Look inside a table (profile)</h2>
+  <p>Click the small <b>📊 chart icon</b> next to a table name. A window opens showing, for each column:</p>
+  <ul class="do">
+    <li><b>Type</b>: number, text or date</li>
+    <li><b>Blanks</b>: how many cells are empty</li>
+    <li><b>Distinct</b>: how many different values</li>
+    <li><b>Smallest / largest</b> values, plus tips on what to fix</li>
+  </ul>
+  <div class="example"><b>Example</b>The profile says column <i>Amount</i> is <b>text</b>, not a number. That's a hint to add the step <b>Fix numbers stored as text</b> before you total it.</div>
+</section>
+
+<!-- 4 -->
+<section class="step" id="step">
+  <h2><span class="num">4</span> Add a step</h2>
+  <p>A <b>step</b> is one change to your data, like “remove duplicates” or “add a Profit column”.</p>
+  <ol class="do">
+    <li>Click <span class="btn">+ Add a step</span>.</li>
+    <li>Pick what you want to do. Type in the search box to find it fast, e.g. <code>join</code>, <code>blank</code>, <code>date</code>.</li>
+    <li>Choose the <b>table</b> to work on, then fill in the settings (columns, values, formula…).</li>
+    <li>Choose <b>where the answer goes</b>:
+      <ul>
+        <li><b>In the same table</b>: changes the table itself.</li>
+        <li><b>In a new table</b>: keeps the original and makes a new one (type a name).</li>
+      </ul>
+    </li>
+    <li>Click <span class="btn">Add step</span>. The preview updates straight away.</li>
+  </ol>
+  <div class="example"><b>Example: add a Profit column</b>
+    Step type: <b>Add a calculated column</b> · New column name: <code>Profit</code> · Formula: <code>[Sales] - [Cost]</code>
+    <div class="side" style="margin-top:8px">
+      <table class="mini"><tr><th>Sales</th><th>Cost</th></tr><tr><td>500</td><td>300</td></tr><tr><td>800</td><td>650</td></tr></table>
+      <span class="arrow">→</span>
+      <table class="mini"><tr><th>Sales</th><th>Cost</th><th>Profit</th></tr><tr><td>500</td><td>300</td><td>200</td></tr><tr><td>800</td><td>650</td><td>150</td></tr></table>
+    </div>
+  </div>
+  <p>Keep adding steps. They run <b>in order</b>, top to bottom, so each step works on the result of the one before.</p>
+  <div class="note"><b>Colours in the step list</b><b style="display:inline;color:var(--warn)">Orange</b> = it worked but there is a warning to read. <b style="display:inline;color:#d04545">Red</b> = the step failed; read the message under it and fix the step.</div>
+</section>
+
+<!-- 5 -->
+<section class="step" id="fix">
+  <h2><span class="num">5</span> Edit or undo a step</h2>
+  <p>Only the <b>last</b> step can be changed. Under it you will see:</p>
+  <ul class="do">
+    <li><span class="btn ghost">Edit</span>: change its settings and click <b>Save changes</b>.</li>
+    <li><span class="btn ghost">Undo</span>: remove it. The tables go back to how they were before it.</li>
+  </ul>
+  <div class="example"><b>Example</b>You have 4 steps and want to change step 2. Undo step 4, then step 3, then edit step 2 and add 3 and 4 again.</div>
+  <p>Other clean-up buttons:</p>
+  <ul class="do">
+    <li><b>Remove all steps</b> (under the step list): deletes every step, keeps your uploaded tables.</li>
+    <li><span class="btn ghost">Start over</span> (top right): removes all tables <i>and</i> steps.</li>
+    <li><b>✕</b> next to an uploaded table: removes just that table.</li>
+  </ul>
+</section>
+
+<!-- 6 -->
+<section class="step" id="download">
+  <h2><span class="num">6</span> Download the result</h2>
+  <ol class="do">
+    <li>Click <span class="btn">Download</span> at the top right.</li>
+    <li>Tick the tables you want. Tables your steps made or changed are ticked for you.</li>
+    <li>Pick a format:
+      <ul>
+        <li><b>Excel (.xlsx)</b>: one sheet per table, plus a sheet listing your steps.</li>
+        <li><b>JSON</b>: for other programs.</li>
+      </ul>
+    </li>
+    <li>Click <span class="btn">Download</span>.</li>
+  </ol>
+  <div class="tip"><b>Big tables?</b>The preview shows only the first few thousand rows. The download always has <b>all</b> rows.</div>
+</section>
+
+<!-- 7 -->
+<section class="step" id="recipe">
+  <h2><span class="num">7</span> Save steps as a recipe (repeat work next month)</h2>
+  <p>A <b>recipe</b> is your list of steps, with no data in it. Save it once and reuse it on new files.</p>
+  <h3>Save a recipe</h3>
+  <ol class="do">
+    <li>Click <span class="btn ghost">Recipe ▾</span> → <b>Save steps as a recipe</b>.</li>
+    <li>Give it a name, e.g. <code>Monthly sales clean-up</code>.</li>
+    <li>Click <b>Download recipe</b> (or <b>Save</b>, if your app stores recipes for you). You get a <code>.recipe.json</code> file.</li>
+  </ol>
+  <h3>Use it again</h3>
+  <ol class="do">
+    <li>Upload next month's files.</li>
+    <li>Click <span class="btn ghost">Recipe ▾</span> → <b>Load a recipe</b>, pick the file, click <b>Load</b>.</li>
+    <li>All the steps run by themselves. Check the preview and download.</li>
+  </ol>
+  <div class="note"><b>Important</b>Table names must match the ones used when the recipe was made. If last month's file was <code>sales.csv</code>, name this month's file <code>sales.csv</code> too. Loading a recipe replaces any steps you already have.</div>
+  <p><b>Missing a table?</b> A yellow box, <b>This recipe needs these tables</b>, lists each table the recipe expects, where it came from (📄 file, 🗄️ database, 🌐 web API) and its columns. Missing tables are marked <b>missing</b>, and missing columns are red. Click <b>⬇ Blank CSV</b> to get an empty file with just the right column names. The box goes away once everything is there.</p>
+</section>
+
+<!-- 8 -->
+<section class="step" id="types">
+  <h2><span class="num">8</span> All step types (35)</h2>
+  <p>When you click <b>+ Add a step</b>, steps are grouped like this:</p>
+  <div class="cats">
+    <div class="cat"><h4>Combine tables</h4><p>Put two tables together.</p>
+      <ul><li>Join two tables</li><li>Look up columns from another table (like VLOOKUP)</li><li>Append tables (stack one under another)</li></ul></div>
+    <div class="cat"><h4>Calculated columns</h4><p>Work out a new column.</p>
+      <ul><li>Add a calculated column (formula)</li><li>Add an if/else column</li><li>Put numbers into ranges</li><li>Percentage of total</li><li>Drop the minus sign</li><li>Smallest or largest across columns</li></ul></div>
+    <div class="cat"><h4>Summarise</h4><p>Totals, counts and reshaping.</p>
+      <ul><li>Group and total</li><li>Pivot</li><li>Unpivot</li><li>Rank rows</li><li>Running total</li></ul></div>
+    <div class="cat"><h4>Filter &amp; sort</h4><p>Keep the rows you need.</p>
+      <ul><li>Filter rows</li><li>Sort rows</li></ul></div>
+    <div class="cat"><h4>Columns</h4><p>Change the columns themselves.</p>
+      <ul><li>Change column type</li><li>Drop columns</li><li>Rename a column</li><li>Split a column</li><li>Combine columns</li><li>Take part of a code</li></ul></div>
+    <div class="cat"><h4>Dates</h4><p>Work with dates.</p>
+      <ul><li>Get a date part (year, month…)</li><li>Time between two dates</li><li>Today's date</li><li>Add or subtract days</li><li>Start or end of month</li></ul></div>
+    <div class="cat"><h4>Tidy up</h4><p>Clean messy data.</p>
+      <ul><li>Skip rows</li><li>Remove empty rows</li><li>Trim spaces</li><li>Remove special characters</li><li>Change letter case</li><li>Find &amp; replace</li><li>Fix numbers stored as text</li><li>Round numbers</li><li>Fill blanks</li><li>Remove duplicate rows</li></ul></div>
+  </div>
+
+  <h3>Quick examples</h3>
+  <div class="example"><b>Join two tables</b>Sales has <i>Customer ID</i>, Customers has <i>Customer ID</i> and <i>City</i>. Join them on Customer ID and every sale now shows the customer's city.</div>
+  <div class="example"><b>Group and total</b>Group by <i>City</i>. Under <b>Calculate</b>, add one row per figure: <i>Sales</i> → <b>sum</b>, <i>Sales</i> → <b>largest</b>. The same column can appear more than once. Text columns (like <i>Name</i>) can be counted; date columns can give the <b>earliest</b> or <b>latest</b>.
+    <div class="side" style="margin-top:8px">
+      <table class="mini"><tr><th>City</th><th>Sales</th></tr><tr><td>Pune</td><td>100</td></tr><tr><td>Pune</td><td>50</td></tr><tr><td>Delhi</td><td>70</td></tr></table>
+      <span class="arrow">→</span>
+      <table class="mini"><tr><th>City</th><th>sum of Sales</th><th>max of Sales</th></tr><tr><td>Pune</td><td>150</td><td>100</td></tr><tr><td>Delhi</td><td>70</td><td>70</td></tr></table>
+    </div>
+  </div>
+  <div class="example"><b>Pivot</b>Same idea: <b>Values</b> takes several rows. With <i>Region</i> across and two values, the new columns read <code>North · sum of Total</code>, <code>North · max of Price</code>, and so on.</div>
+  <div class="example"><b>Rank rows</b>Rank by a <b>number</b> or <b>date</b> column — for example the latest invoice per customer is rank 1. Text columns can't be ranked; use Sort rows for A–Z.</div>
+  <div class="example"><b>Sort rows</b>One row per column, each with its own direction: <i>Invoice No</i> (smallest first), then <i>Date</i> (newest first), then <i>Name</i> (A → Z). Use ↑ ↓ to change which counts first.</div>
+  <div class="example"><b>Filter rows</b>Add one test per row. The tests fit the column: text (<b>contains</b>, <b>starts with</b>…), numbers (<b>greater than</b>, <b>between</b>…), dates (<b>before</b>, <b>after</b>, <b>between dates</b>… typed as <code>31-12-2008</code>). Choose <b>all tests (AND)</b> or <b>any one test (OR)</b> — e.g. <i>City</i> is Delhi <b>OR</b> <i>City</i> is Mumbai. Tick “Remove the matching rows” to throw them away instead.</div>
+</section>
+
+<!-- 9 -->
+<section class="step" id="formula">
+  <h2><span class="num">9</span> Writing formulas</h2>
+  <p>Formulas work like Excel. Put column names inside <b>square brackets</b>.</p>
+  <table class="mini">
+    <tr><th>You want</th><th>Write</th></tr>
+    <tr><td>Profit</td><td><code>[Sales] - [Cost]</code></td></tr>
+    <tr><td>18% tax</td><td><code>[Sales] * 0.18</code></td></tr>
+    <tr><td>A label by size</td><td><code>IF([Qty] &gt; 100, "Bulk", "Retail")</code></td></tr>
+    <tr><td>Full name</td><td><code>[First] &amp; " " &amp; [Last]</code></td></tr>
+    <tr><td>Days since order</td><td><code>DAYS_BETWEEN([Date], TODAY())</code></td></tr>
+  </table>
+  <div class="tip"><b>Good to know</b>Text that holds only a number, like <code>"1,200"</code>, is treated as the number 1200 inside a formula.</div>
+</section>
+
+<!-- 10 -->
+<section class="step" id="faq">
+  <h2><span class="num">10</span> Common questions</h2>
+  <dl class="faq">
+    <dt>Which files can I upload?</dt>
+    <dd>CSV, Excel (.xlsx / .xlsm) and JSON. There is a size limit per file (shown under the upload box).</dd>
+    <dt>Can I change an old step (not the last one)?</dt>
+    <dd>No. Undo the steps after it first, then edit it. This keeps every step's result correct.</dd>
+    <dt>My step turned red. What now?</dt>
+    <dd>Read the message under it. Often a column is the wrong type (e.g. numbers stored as text) or a column name changed. Click <b>Edit</b> to fix it, or <b>Undo</b>.</dd>
+    <dt>My join or total gives odd results.</dt>
+    <dd>Open the 📊 profile. Check the columns are the right type and have no extra spaces. Use <b>Trim spaces</b> or <b>Change column type</b> first.</dd>
+    <dt>Where did my data go?</dt>
+    <dd>Data is cleared when you log out or leave the page idle for a while. Save a <b>recipe</b> so you can redo the steps quickly.</dd>
+    <dt>Does a recipe contain my data?</dt>
+    <dd>No, only the list of steps. It is safe to share.</dd>
+  </dl>
+</section>
+
+<footer>Transform Data · step-by-step user guide</footer>
+</div>
+</body>
+</html>

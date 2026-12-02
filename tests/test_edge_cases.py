@@ -150,9 +150,10 @@ def test_12_filter_that_removes_every_row_still_works_after(numbers):
         {
             "operation": "filter_rows",
             "in_source": "orders",
-            "p_column": "Sales",
-            "p_comparison": "is greater than",
-            "p_value": "1000000",
+            "p_conditions__column": ["Sales"],
+            "p_conditions__comparison": ["is greater than"],
+            "p_conditions__value": ["1000000"],
+            "p_conditions__value2": [""],
             "output_mode": "in_place",
         },
     )
@@ -232,9 +233,10 @@ def test_15_new_table_cannot_take_an_existing_name(numbers):
         {
             "operation": "filter_rows",
             "in_source": "orders",
-            "p_column": "Sales",
-            "p_comparison": "is greater than",
-            "p_value": "40",
+            "p_conditions__column": ["Sales"],
+            "p_conditions__comparison": ["is greater than"],
+            "p_conditions__value": ["40"],
+            "p_conditions__value2": [""],
             "output_mode": "new",
             "output_name": "people",
         },

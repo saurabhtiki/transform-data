@@ -12,6 +12,11 @@ dependencies = [
     "xlsxwriter>=3.2",
 ]
 
+[project.optional-dependencies]
+# Drivers for live database servers (a SQLite file needs none).
+postgres = ["data-core[postgres]"]
+mysql = ["data-core[mysql]"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
@@ -21,6 +26,7 @@ dev = [
     "waitress>=3.0",
     "whitenoise>=6.8",
     "openpyxl>=3.1.5",
+    "data-core[postgres,mysql]",
 ]
 
 [build-system]

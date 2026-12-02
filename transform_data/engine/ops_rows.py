@@ -18,10 +18,14 @@ from transform_data.engine.cleaner.profiling import blank_mask
 from transform_data.engine.cleaner.steps import STEP_REGISTRY
 from transform_data.engine.exceptions import InvalidStepParamsError
 from transform_data.engine.ops_common import (
+    KIND_SAMPLE_SIZE,
+    as_kind,
+    column_kind,
     missing_warning,
     present_columns,
     require_columns,
     source_frame,
+    to_datetime,
     to_numeric,
 )
 
@@ -46,16 +50,70 @@ COMPARISONS = [
     "is not blank",
 ]
 
-#: Comparisons that need no value typed alongside them.
-_VALUELESS = {"is blank", "is not blank"}
+#: The tests the filter offers for each kind of column. The form shows only the list that
+#: fits the chosen column; `COMPARISONS` above stays as the text list other steps use.
+TEXT_COMPARISONS = COMPARISONS
 
-#: Comparisons that compare as numbers rather than as text.
-_NUMERIC_COMPARISONS = {
+NUMBER_COMPARISONS = [
+    "is equal to",
+    "is not equal to",
     "is greater than",
     "is greater than or equal to",
     "is less than",
     "is less than or equal to",
+    "is between",
+    "is blank",
+    "is not blank",
+]
+
+DATE_COMPARISONS = [
+    "is on",
+    "is not on",
+    "is before",
+    "is on or before",
+    "is after",
+    "is on or after",
+    "is between dates",
+    "is blank",
+    "is not blank",
+]
+
+COMPARISONS_BY_KIND = {
+    "text": TEXT_COMPARISONS,
+    "number": NUMBER_COMPARISONS,
+    "date": DATE_COMPARISONS,
 }
+
+ALL_COMPARISONS = list(dict.fromkeys([*TEXT_COMPARISONS, *NUMBER_COMPARISONS, *DATE_COMPARISONS]))
+
+#: How the filter combines several tests.
+MATCH_CHOICES = ["all tests (AND)", "any one test (OR)"]
+
+#: Comparisons that need no value typed alongside them.
+_VALUELESS = {"is blank", "is not blank"}
+
+#: Comparisons that put values in order (numbers, or dates on a date column).
+_ORDERED_COMPARISONS = {
+    "is equal to",
+    "is not equal to",
+    "is greater than",
+    "is greater than or equal to",
+    "is less than",
+    "is less than or equal to",
+    "is between",
+}
+
+#: The date wording -> the ordered comparison it means.
+_DATE_WORDS = {
+    "is on": "is equal to",
+    "is not on": "is not equal to",
+    "is before": "is less than",
+    "is on or before": "is less than or equal to",
+    "is after": "is greater than",
+    "is on or after": "is greater than or equal to",
+    "is between dates": "is between",
+}
+_DATE_ONLY_COMPARISONS = set(_DATE_WORDS)
 
 KEEP_CHOICES = ["first", "last"]
 
@@ -76,29 +134,135 @@ _FILL_STRATEGY_NAMES = {
 # --------------------------------------------------------------------------------------
 
 
+def read_conditions(params: dict) -> list[dict]:
+    """The filter's tests as rows: {column, comparison, value, value2}.
+
+    Recipes saved before a filter could hold several tests stored one test as
+    `column` / `comparison` / `value`; that is read as a list of one.
+    """
+    rows = params.get("conditions")
+    if rows:
+        return [
+            {
+                "column": str(row.get("column", "")),
+                "comparison": str(row.get("comparison", "") or "is"),
+                "value": row.get("value", ""),
+                "value2": row.get("value2", ""),
+            }
+            for row in rows
+            if isinstance(row, dict) and str(row.get("column", "")).strip()
+        ]
+    if str(params.get("column", "")).strip():
+        return [
+            {
+                "column": str(params["column"]),
+                "comparison": str(params.get("comparison", "is")),
+                "value": params.get("value", ""),
+                "value2": "",
+            }
+        ]
+    return []
+
+
+def match_any(params: dict) -> bool:
+    """True when any one test is enough (OR); False when all must pass (AND)."""
+    return str(params.get("match", "")).startswith("any")
+
+
 def apply_filter_rows(frames_by_role: dict, params: dict) -> tuple[pd.DataFrame, list[str]]:
-    """Keeps (or removes) the rows matching one comparison."""
+    """Keeps (or removes) the rows matching all - or any - of the tests."""
     frame = source_frame(frames_by_role)
-    column = str(params.get("column", ""))
-    comparison = params.get("comparison", "is")
-    value = params.get("value", "")
+    conditions = read_conditions(params)
+    require_columns(frame, [condition["column"] for condition in conditions], "Filter rows")
 
-    require_columns(frame, [column], "Filter rows")
-
-    mask, warnings_out = comparison_mask(frame, column, comparison, value)
+    warnings_out: list[str] = []
+    combined: pd.Series | None = None
+    for condition in conditions:
+        mask, mask_warnings = comparison_mask(
+            frame,
+            condition["column"],
+            condition["comparison"],
+            condition["value"],
+            condition["value2"],
+        )
+        warnings_out.extend(mask_warnings)
+        if combined is None:
+            combined = mask
+        else:
+            combined = (combined | mask) if match_any(params) else (combined & mask)
+    if combined is None:
+        combined = pd.Series(True, index=frame.index)
     if params.get("remove_matching"):
-        mask = ~mask
+        combined = ~combined
 
-    result = frame[mask].reset_index(drop=True)
+    result = frame[combined].reset_index(drop=True)
     if result.empty and not frame.empty:
         warnings_out.append("No rows matched, so this table is now empty.")
     return result, warnings_out
 
 
+def _number_value(value: object, comparison: str) -> float:
+    try:
+        return float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError) as error:
+        raise InvalidStepParamsError(
+            f"'{value}' isn't a number, so '{comparison}' can't compare against it."
+        ) from error
+
+
+def _is_number(value: object) -> bool:
+    try:
+        float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _date_value(value: object, comparison: str) -> pd.Timestamp:
+    """A typed date: `31-12-2008` (this app's way), or `2008-12-31` from a date picker."""
+    text = str(value or "").strip()
+    parsed = pd.NaT
+    if text:
+        try:
+            parsed = pd.to_datetime(text, format="ISO8601")
+        except (TypeError, ValueError):
+            try:
+                parsed = pd.to_datetime(text, dayfirst=True)
+            except (TypeError, ValueError, OverflowError):
+                parsed = pd.NaT
+    if pd.isna(parsed):
+        raise InvalidStepParamsError(
+            f"'{text}' isn't a date '{comparison}' can use. Type it as dd-mm-yyyy, "
+            f"for example 31-12-2008."
+        )
+    stamp = pd.Timestamp(parsed)
+    return stamp.tz_localize(None) if stamp.tzinfo else stamp
+
+
+def _compare(values: pd.Series, comparison: str, first, second) -> pd.Series:
+    """One ordered comparison on numbers or dates (already converted)."""
+    if comparison == "is between":
+        low, high = (first, second) if first <= second else (second, first)
+        return (values >= low) & (values <= high)
+    operators = {
+        "is equal to": values == first,
+        "is not equal to": values != first,
+        "is greater than": values > first,
+        "is greater than or equal to": values >= first,
+        "is less than": values < first,
+        "is less than or equal to": values <= first,
+    }
+    return operators[comparison]
+
+
 def comparison_mask(
-    frame: pd.DataFrame, column: str, comparison: str, value: object
+    frame: pd.DataFrame, column: str, comparison: str, value: object, value2: object = ""
 ) -> tuple[pd.Series, list[str]]:
-    """The True/False row mask for one comparison, plus any conversion warnings."""
+    """The True/False row mask for one comparison, plus any conversion warnings.
+
+    The greater / less / between tests compare as dates on a date column (or text that
+    reads as dates, such as `31-12-2008`) and as numbers otherwise.
+    """
     series = frame[column]
 
     if comparison == "is blank":
@@ -106,21 +270,32 @@ def comparison_mask(
     if comparison == "is not blank":
         return ~blank_mask(series), []
 
-    if comparison in _NUMERIC_COMPARISONS:
+    # An ordered test on a date column compares dates - unless a plain number was typed
+    # ("20240101"), which keeps comparing as numbers, as it did before tests knew dates.
+    if comparison in _DATE_ONLY_COMPARISONS or (
+        comparison in _ORDERED_COMPARISONS
+        and not _is_number(value)
+        and column_kind(series, KIND_SAMPLE_SIZE) == "date"
+    ):
+        dates, warnings_out = to_datetime(series, column)
+        if getattr(dates.dt, "tz", None) is not None:
+            dates = dates.dt.tz_localize(None)
+        operator = _DATE_WORDS.get(comparison, comparison)
+        first = _date_value(value, comparison).normalize()
+        second = (
+            _date_value(value2, comparison).normalize() if operator == "is between" else None
+        )
+        # Whole days: "on or before 31-12-2008" includes 31-12-2008 at 10:30.
+        mask = _compare(dates.dt.normalize(), operator, first, second)
+        return (mask & dates.notna()).astype(bool), warnings_out
+
+    if comparison in _ORDERED_COMPARISONS:
         numbers, warnings_out = to_numeric(series, column)
-        try:
-            threshold = float(str(value).replace(",", "").strip())
-        except (TypeError, ValueError) as error:
-            raise InvalidStepParamsError(
-                f"'{value}' isn't a number, so '{comparison}' can't compare against it."
-            ) from error
-        comparisons = {
-            "is greater than": numbers > threshold,
-            "is greater than or equal to": numbers >= threshold,
-            "is less than": numbers < threshold,
-            "is less than or equal to": numbers <= threshold,
-        }
-        return comparisons[comparison].fillna(False).astype(bool), warnings_out
+        first = _number_value(value, comparison)
+        second = _number_value(value2, comparison) if comparison == "is between" else None
+        mask = _compare(numbers, comparison, first, second)
+        # A blank or unreadable cell is not "not equal to 5" - it has no number at all.
+        return (mask & numbers.notna()).astype(bool), warnings_out
 
     text = series.astype("string").str.strip()
     wanted = str(value).strip()
@@ -150,78 +325,125 @@ def comparison_mask(
     return masks[comparison].fillna(False).astype(bool), []
 
 
+def _describe_condition(condition: dict) -> str:
+    comparison = condition["comparison"]
+    if comparison in _VALUELESS:
+        tail = ""
+    elif comparison.endswith("between"):
+        tail = f" {condition['value']} and {condition['value2']}"
+    else:
+        tail = f" {condition['value']}"
+    return f"{condition['column']} {comparison}{tail}"
+
+
 def describe_filter_rows(step: dict) -> str:
     params = step.get("params", {})
     verb = "Removed" if params.get("remove_matching") else "Kept"
-    comparison = params.get("comparison", "is")
-    tail = "" if comparison in _VALUELESS else f" {params.get('value', '')}"
-    return f"{verb} rows where {params.get('column')} {comparison}{tail}"
+    joiner = " or " if match_any(params) else " and "
+    tests = joiner.join(_describe_condition(condition) for condition in read_conditions(params))
+    return f"{verb} rows where {tests}"
 
 
 def validate_filter_rows(columns_by_role: dict, params: dict) -> None:
-    if not str(params.get("column", "")).strip():
-        raise InvalidStepParamsError("Choose the column to filter on.")
-    comparison = params.get("comparison", "is")
-    if comparison not in COMPARISONS:
-        raise InvalidStepParamsError(f"'{comparison}' isn't a comparison this step knows.")
-    if comparison not in _VALUELESS and not str(params.get("value", "")).strip():
-        raise InvalidStepParamsError("Type the value to compare against.")
+    conditions = read_conditions(params)
+    if not conditions:
+        raise InvalidStepParamsError("Add at least one test: a column, how to compare, and a value.")
+    for condition in conditions:
+        comparison = condition["comparison"]
+        if comparison not in ALL_COMPARISONS:
+            raise InvalidStepParamsError(f"'{comparison}' isn't a comparison this step knows.")
+        if comparison in _VALUELESS:
+            continue
+        if not str(condition["value"] or "").strip():
+            raise InvalidStepParamsError(
+                f"Type the value to compare '{condition['column']}' against."
+            )
+        if comparison.endswith("between") and not str(condition["value2"] or "").strip():
+            raise InvalidStepParamsError(
+                f"'{condition['column']} {comparison}' needs two values - type the second one."
+            )
 
 
 def required_filter_rows(params: dict) -> dict[str, list[str]]:
-    return {"source": [str(params.get("column", ""))]}
+    return {"source": list(dict.fromkeys(c["column"] for c in read_conditions(params)))}
 
 
 # --------------------------------------------------------------------------------------
 # sort_rows
 # --------------------------------------------------------------------------------------
 
+#: Sort directions, as stored -> as the user reads them.
+SORT_DIRECTIONS = {
+    "asc": "A→Z / smallest / oldest first",
+    "desc": "Z→A / largest / newest first",
+}
+
+
+def read_sort_order(params: dict) -> list[tuple[str, bool]]:
+    """(column, ascending) pairs, first = most important.
+
+    Recipes saved before each column had its own direction stored `columns` plus one
+    `ascending`; they are read the same way.
+    """
+    rows = params.get("order")
+    if rows:
+        return [
+            (str(row.get("column", "")), str(row.get("direction", "asc")) != "desc")
+            for row in rows
+            if isinstance(row, dict) and str(row.get("column", "")).strip()
+        ]
+    ascending = bool(params.get("ascending", True))
+    return [(str(column), ascending) for column in params.get("columns", [])]
+
 
 def apply_sort_rows(frames_by_role: dict, params: dict) -> tuple[pd.DataFrame, list[str]]:
-    """Sorts by one or more columns.
+    """Sorts by one or more columns, each in its own direction.
 
-    A numeric-looking text column is sorted **as numbers**, so 9 comes before 10 rather
-    than after 1. Sorting `1, 10, 9` alphabetically is technically correct and never what
-    anybody wanted.
+    Number-like text is sorted **as numbers**, so 9 comes before 10, and date-like text
+    as dates, so 31-12-2008 comes before 01-01-2009. Everything else sorts A-Z ignoring
+    capitals.
     """
     frame = source_frame(frames_by_role)
-    requested = [str(column) for column in params.get("columns", [])]
-    existing, missing = present_columns(frame, requested)
+    order = read_sort_order(params)
+    existing, missing = present_columns(frame, [column for column, _ in order])
     warnings_out = missing_warning(missing)
 
     if not existing:
         return frame.copy(), warnings_out
 
-    ascending = bool(params.get("ascending", True))
+    directions = dict(order)
     sort_keys = pd.DataFrame(index=frame.index)
     for column in existing:
-        numbers, _ = to_numeric(frame[column], column)
-        readable = numbers.notna().sum()
-        filled = int(frame[column].notna().sum())
-        # Only treat it as numeric when essentially all of it reads as numbers; one
-        # numeric-looking value in a text column must not reorder the whole table.
-        if filled and readable >= filled:
-            sort_keys[column] = numbers
-        else:
-            sort_keys[column] = frame[column].astype("string").str.casefold()
+        values, kind, _ = as_kind(frame[column], column)
+        sort_keys[column] = values if kind != "text" else values.astype("string").str.casefold()
 
-    order = sort_keys.sort_values(by=existing, ascending=ascending, kind="stable").index
-    return frame.loc[order].reset_index(drop=True), warnings_out
+    ordered = sort_keys.sort_values(
+        by=existing, ascending=[directions[column] for column in existing], kind="stable"
+    ).index
+    return frame.loc[ordered].reset_index(drop=True), warnings_out
 
 
 def describe_sort_rows(step: dict) -> str:
     params = step.get("params", {})
-    direction = "A-Z / smallest first" if params.get("ascending", True) else "Z-A / largest first"
-    return f"Sorted by {', '.join(params.get('columns', []))} ({direction})"
+    parts = [
+        f"{column} ({'smallest first' if ascending else 'largest first'})"
+        for column, ascending in read_sort_order(params)
+    ]
+    return f"Sorted by {', then '.join(parts)}"
 
 
 def validate_sort_rows(columns_by_role: dict, params: dict) -> None:
-    if not params.get("columns"):
+    order = read_sort_order(params)
+    if not order:
         raise InvalidStepParamsError("Choose at least one column to sort by.")
+    columns = [column for column, _ in order]
+    repeated = sorted({column for column in columns if columns.count(column) > 1})
+    if repeated:
+        raise InvalidStepParamsError(f"{', '.join(repeated)} is listed twice - remove one.")
 
 
 def required_sort_rows(params: dict) -> dict[str, list[str]]:
-    return {"source": [str(column) for column in params.get("columns", [])]}
+    return {"source": [column for column, _ in read_sort_order(params)]}
 
 
 # --------------------------------------------------------------------------------------

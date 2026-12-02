@@ -13,7 +13,7 @@ Example: upload `sales.csv` + `customers.xlsx` → join on Customer ID → add `
 ## Pieces
 | Piece | What it does |
 |---|---|
-| `data-core` (separate package, `../data-core`) | Loads CSV / Excel / JSON into a private in-memory DuckDB per user; Excel-like formulas. Shared with My Insights. |
+| `data-core` (separate package, `../data-core`) | Loads CSV / Excel / JSON files, database tables (SQLite, PostgreSQL, MySQL — read-only) and web-API JSON into a private in-memory DuckDB per user; Excel-like formulas. Shared with My Insights. |
 | `transform_data.engine` | The step operations (pandas), ported from the Streamlit prototype (`TikitarAi/transform` + `cleaner`). Pure Python, no Django. |
 | `transform_data` (views, templates) | One screen: 1 · Your tables (each with a 📊 profile popup: type, blanks, distinct, smallest / largest, tips), 2 · Steps, 3 · Preview; Download and Recipe dialogs. HTMX + Alpine + DaisyUI. |
 
@@ -43,14 +43,23 @@ TRANSFORM_DATA = {
     "RECIPE_SAVE": None,
     "RECIPE_LOAD": None,
     "RECIPE_MAX_KB": 512,
+    "SOURCES": ("file", "sql", "api"),  # drop one to hide its tab
+    "DB_ALLOW_SERVERS": True,  # False: SQLite files only
+    "DB_BLOCK_INTERNAL": True,  # refuse 192.168.x / localhost servers unless in DB_ALLOWED_HOSTS
+    "DB_ALLOWED_HOSTS": (),
+    "API_BLOCK_INTERNAL": True,  # refuse 192.168.x / localhost unless in API_ALLOWED_HOSTS
+    "API_ALLOWED_HOSTS": (),
 }
+```
+Live database servers need drivers: `uv add "transform-data[postgres]"` or `"transform-data[mysql]"`.
+```
 ```
 Needs `django.contrib.messages`, `django.contrib.sessions`, `django_datatable`, `transform_data` in `INSTALLED_APPS`; `path("transform/", include("transform_data.urls"))`.
 
 ## Roadmap
 1. ✅ Thin end-to-end slice (this app + data-core).
 2. Recipe replay on next month's files: match uploads to the recipe's tables even when names differ (`matching.py` from the prototype); rename a table.
-3. API + SQL sources: move `api_import`, `db_loading`, `db_connect` from My Insights into data-core.
+3. ✅ API + SQL sources (done as Phase 2): "Add data" tabs File / Database / Web API, on data-core's `databases` and `api_fetch`.
 4. My Insights imports its loaders and formula from data-core (its 496 tests must pass unchanged).
 5. New operations: keep/reorder columns, anti-join, reconcile two tables, previous-row change, moving average, top N per group, map values, first non-blank, split cell into rows, extract by pattern, pad text, fill missing dates, flag outliers, validation rules, transpose.
 6. Hand-off: "Open in My Insights" (results become datasets in the same store); optional plain-English step entry (AI).

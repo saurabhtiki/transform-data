@@ -42,6 +42,7 @@ class ParamKind(StrEnum):
     # forms become unusable.
     COLUMN_AGGREGATIONS = "column_aggregations"
     COLUMN_ORDER = "column_order"
+    CONDITIONS = "conditions"
     EXPRESSION = "expression"
     BINS = "bins"
 
@@ -49,8 +50,23 @@ class ParamKind(StrEnum):
 #: Kinds whose value is a list. Used by `collect_params` to tell "the user chose nothing"
 #: from "the user hasn't got to this box yet", which matter differently for `required`.
 _LIST_KINDS = frozenset(
-    {ParamKind.COLUMNS, ParamKind.CHOICES, ParamKind.COLUMN_ORDER, ParamKind.BINS}
+    {
+        ParamKind.COLUMNS,
+        ParamKind.CHOICES,
+        ParamKind.COLUMN_ORDER,
+        ParamKind.BINS,
+        ParamKind.COLUMN_AGGREGATIONS,
+        ParamKind.CONDITIONS,
+    }
 )
+
+#: Kinds drawn as rows the user adds, removes and reorders. Each row is a dict; the keys
+#: are the row's boxes, posted as `p_<param>__<key>` lists side by side.
+ROW_KINDS = {
+    ParamKind.COLUMN_AGGREGATIONS: ("column", "calc"),
+    ParamKind.COLUMN_ORDER: ("column", "direction"),
+    ParamKind.CONDITIONS: ("column", "comparison", "value", "value2"),
+}
 
 #: Kinds that name columns of an input table, and so need `from_role` to point at a real
 #: input role. `test_transform_registry` asserts exactly this across the whole registry.
@@ -60,6 +76,7 @@ COLUMN_BACKED_KINDS = frozenset(
         ParamKind.COLUMNS,
         ParamKind.COLUMN_AGGREGATIONS,
         ParamKind.COLUMN_ORDER,
+        ParamKind.CONDITIONS,
         ParamKind.EXPRESSION,
     }
 )
@@ -102,6 +119,8 @@ class ParamSpec:
             particular value — how one operation offers "number of decimals" only after
             "round" has been picked, without needing two near-identical operations.
         keep_spaces: a box holding only spaces counts as filled (a separator of " ").
+        column_kinds: for a column box, offer only columns of these kinds ("number",
+            "date", "text"); empty offers every column.
     """
 
     name: str
@@ -118,6 +137,7 @@ class ParamSpec:
     depends_on: str | None = None
     depends_value: object = None
     keep_spaces: bool = False  # a lone space is a real value (split on a space)
+    column_kinds: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Rejects a malformed spec at import time.
@@ -235,7 +255,7 @@ def _is_blank(spec: ParamSpec, value: object) -> bool:
     """Whether a required box counts as unfilled."""
     if value is None:
         return True
-    if spec.kind in _LIST_KINDS or spec.kind is ParamKind.COLUMN_AGGREGATIONS:
+    if spec.kind in _LIST_KINDS:
         return len(value) == 0
     if spec.kind in (ParamKind.TEXT, ParamKind.EXPRESSION, ParamKind.COLUMN, ParamKind.CHOICE):
         text = str(value)

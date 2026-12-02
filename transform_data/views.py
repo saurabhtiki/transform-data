@@ -7,6 +7,9 @@ from urllib.parse import urlencode
 
 import pandas as pd
 from data_core import conf as core_conf
+from data_core.api_fetch import ApiRequest, safe_url
+from data_core.databases import KINDS, Server
+from data_core.fixes import FixRejected
 from data_core.formula import AGGREGATES, FUNCTIONS, FormulaError
 from data_core.loading import UploadRejected, display_value
 from data_core.store import MB, ServerBusy
@@ -85,6 +88,11 @@ def home(request):
         "recipe_hooks": bool(conf.get("RECIPE_SAVE")),
         "max_file_mb": core_conf.get("MAX_FILE_MB"),
         "max_files": core_conf.get("MAX_FILES_PER_UPLOAD"),
+        "sources": conf.get("SOURCES"),
+        "db_servers": conf.get("DB_ALLOW_SERVERS"),
+        "db_kinds": KINDS,
+        "db_ports": DEFAULT_PORTS,
+        "recipe_needs": downloads.recipe_needs(store) if store else [],
     }
     if current is not None:
         table = _preview_table(request, current)
@@ -237,6 +245,10 @@ def _choices(rows: list[dict], key: str) -> dict[str, str]:
 @csrf_exempt  # CSRF is checked in _receive_upload, after the memory-only handler is set
 @require_POST
 def upload(request):
+    if "file" not in conf.get("SOURCES"):
+        logger.info("Upload refused: the file source is switched off")
+        messages.error(request, "Uploading files is switched off on this site.")
+        return _home()
     try:
         registry.check_capacity()
     except ServerBusy as error:
@@ -287,6 +299,345 @@ def _receive_upload(request, handler):
             request, f"{uploaded.name}: loaded as {', '.join(names)} ({rows:,} {row_word})."
         )
     return _home(last)
+
+
+# ---------- files, checked first: preview rows → load → fix odd values ----------
+# The add-data form posts here with htmx; each screen is swapped into the upload dialog.
+# Errors on the preview / fix screens go under its form, so the user's picks are kept.
+
+
+@csrf_exempt  # CSRF is checked in _receive_upload_preview, after the memory-only handler
+@require_POST
+def upload_preview(request):
+    """Show the first and last rows of the picked files, to pick the header and bottom rows."""
+    switched_off = _source_switched_off(request, "file")
+    if switched_off:
+        return switched_off
+    try:
+        registry.check_capacity()
+    except ServerBusy as error:
+        return _source_error(request, str(error))
+    handler = MemoryOnlyUploadHandler(
+        request,
+        max_file_bytes=core_conf.get("MAX_FILE_MB") * MB,
+        max_files=core_conf.get("MAX_FILES_PER_UPLOAD"),
+    )
+    request.upload_handlers = [handler]
+    return _receive_upload_preview(request, handler)
+
+
+@csrf_protect
+def _receive_upload_preview(request, handler):
+    store = _store(request, create=True)
+    errors = [
+        f"{file_name}: larger than the {core_conf.get('MAX_FILE_MB')} MB limit."
+        for file_name in handler.too_big
+    ]
+    if handler.too_many:
+        errors.append(
+            f"Only {core_conf.get('MAX_FILES_PER_UPLOAD')} files at once. Add these again: "
+            + ", ".join(handler.too_many)
+        )
+    files = []
+    for uploaded in request.FILES.getlist("files"):
+        try:
+            files.append((uploaded.name, uploaded.read()))
+        finally:
+            uploaded.close()
+    if not files and not errors:
+        errors.append("Choose at least one CSV, Excel or JSON file.")
+    pending, refused = store.preview_upload(files)
+    errors += refused
+    for error in errors:
+        logger.info("Upload refused: %s", error)
+    if pending.files and not any(file.previews for file in pending.files) and not errors:
+        return _load_checked_files(request, store, pending.upload_id, {})  # JSON only
+    return render(
+        request,
+        "transform_data/partials/upload_preview.html",
+        {"pending": pending, "sheets": _preview_sheets(pending), "errors": errors},
+    )
+
+
+def _preview_sheets(pending) -> list[dict]:
+    """One block per CSV file or Excel sheet, for the preview screen."""
+    sheets = []
+    for number, file in enumerate(pending.files):
+        for sheet_number, preview in enumerate(file.previews):
+            shown = preview.top_rows + preview.bottom_rows
+            rows = [
+                {
+                    "index": index,
+                    "number": row_no,
+                    "cells": cells,
+                    "top": index < len(preview.top_rows),
+                }
+                for index, (row_no, cells) in enumerate(shown)
+            ]
+            sheets.append(
+                {
+                    "key": f"{number}-{sheet_number}",
+                    "file_name": file.name,
+                    "sheet": preview.name if file.is_excel else "",
+                    "top_rows": rows[: len(preview.top_rows)],
+                    "bottom_rows": rows[len(preview.top_rows) :],
+                    "shown_count": len(shown),
+                    "top_count": len(preview.top_rows),
+                    "hidden_rows": preview.row_count - len(shown),
+                    "row_count": preview.row_count,
+                    "width": max((len(cells) for _, cells in shown), default=0),
+                    "suggested_header": preview.suggested_header or 1,
+                }
+            )
+    return sheets
+
+
+def _row_picks(post) -> dict[tuple[int, int], tuple[int | None, int]]:
+    """(file, sheet) → (header row, rows to skip) from the preview form's
+    header-<file>-<sheet> / skip-<file>-<sheet> fields. Raises UploadRejected."""
+    picks: dict[tuple[int, int], tuple[int | None, int]] = {}
+    for field_name, value in post.items():
+        if not field_name.startswith("header-"):
+            continue
+        key = field_name.removeprefix("header-")
+        try:
+            number, sheet_number = (int(part) for part in key.split("-"))
+        except ValueError:
+            continue  # not one of ours
+        header_text, skip_text = value.strip(), post.get(f"skip-{key}", "").strip() or "0"
+        if not header_text.isdigit() or not skip_text.isdigit():
+            raise UploadRejected(
+                "The header row and the rows to skip must be whole numbers, e.g. 4 and 1."
+            )
+        picks[(number, sheet_number)] = (int(header_text) or None, int(skip_text))
+    return picks
+
+
+def _loaded_files_message(store: TransformStore, loaded: list[tuple[str, list[str]]]) -> str:
+    return " ".join(_loaded_message(store, file_name, names) for file_name, names in loaded)
+
+
+def _load_checked_files(request, store: TransformStore, upload_id: str, picks) -> HttpResponse:
+    """Load; then go home, or show the fix screen when some columns have odd values."""
+    try:
+        loaded = store.load_pending_files(upload_id, picks)
+    except UploadRejected as error:
+        logger.info("File load refused: %s", error)
+        return _source_error(request, str(error))
+    if loaded is None:
+        response = render(
+            request,
+            "transform_data/partials/upload_fix.html",
+            {"staged": store.staged, "fixes": store.fixes()},
+        )
+        response["HX-Retarget"] = "#upload-dialog-body"  # replace the preview, not its error
+        response["HX-Reswap"] = "innerHTML"
+        return response
+    messages.success(request, _loaded_files_message(store, loaded))
+    return _hx_home(loaded[-1][1][-1])
+
+
+def _file_step_refused(request) -> HttpResponse | None:
+    """Files switched off, or the server is full: say so instead of adding tables."""
+    switched_off = _source_switched_off(request, "file")
+    if switched_off:
+        return switched_off
+    try:
+        registry.check_capacity()
+    except ServerBusy as error:
+        return _source_error(request, str(error))
+    return None
+
+
+@require_POST
+def upload_load(request):
+    """Load the checked files with the header row and bottom rows the user picked."""
+    refused = _file_step_refused(request)
+    if refused:
+        return refused
+    store = _store(request)
+    if store is None:
+        return _source_error(request, "These files are no longer waiting. Pick them again.")
+    try:
+        picks = _row_picks(request.POST)
+    except UploadRejected as error:
+        logger.info("File load refused: %s", error)
+        return _source_error(request, str(error))
+    return _load_checked_files(request, store, request.POST.get("upload_id", ""), picks)
+
+
+@require_POST
+def upload_fix(request):
+    """Fix the odd values in mostly-number (or date) columns as chosen, then add the tables."""
+    refused = _file_step_refused(request)
+    if refused:
+        return refused
+    store = _store(request)
+    if store is None:
+        return _source_error(request, "These files are no longer waiting. Pick them again.")
+    choices = {key: value for key, value in request.POST.items() if key.startswith("fix-")}
+    try:
+        loaded = store.finish_staged(request.POST.get("staged_id", ""), choices)
+    except (UploadRejected, FixRejected) as error:
+        logger.info("Column fix refused: %s", error)
+        return _source_error(request, str(error))
+    messages.success(request, _loaded_files_message(store, loaded))
+    return _hx_home(loaded[-1][1][-1])
+
+
+# ---------- databases and web APIs ----------
+# The forms post with htmx. An error is swapped in under the form (so nothing typed is lost
+# and nothing typed, like a password, is sent back); success sends the browser home.
+
+DEFAULT_PORTS = {"postgres": 5432, "mysql": 3306}
+
+
+def _source_error(request, message: str) -> HttpResponse:
+    return render(request, "transform_data/partials/source_error.html", {"message": message})
+
+
+def _source_switched_off(request, source: str) -> HttpResponse | None:
+    if source in conf.get("SOURCES"):
+        return None
+    logger.info("Refused: the %s source is switched off", source)
+    return _source_error(request, "This way of adding data is switched off on this site.")
+
+
+def _loaded_message(store: TransformStore, source: str, names: list[str]) -> str:
+    rows = sum(len(store.uploads[name].frame) for name in names)
+    row_word = "row" if rows == 1 else "rows"
+    return f"{source}: loaded as {', '.join(names)} ({rows:,} {row_word})."
+
+
+def _server_from(post) -> Server:
+    kind = post.get("kind", "")
+    port_text = post.get("port", "").strip()
+    if port_text and not port_text.isdigit():
+        raise UploadRejected("The port must be a number, e.g. 5432 for PostgreSQL, 3306 for MySQL.")
+    return Server(
+        kind=kind,
+        host=post.get("host", "").strip(),
+        port=int(port_text) if port_text else DEFAULT_PORTS.get(kind, 0),
+        database=post.get("database", "").strip(),
+        user=post.get("user", "").strip(),
+        password=post.get("password", ""),
+        require_ssl=post.get("require_ssl") == "on",
+    )
+
+
+@csrf_exempt  # CSRF is checked in _receive_db_connect, after the memory-only handler is set
+@require_POST
+def db_connect(request):
+    """Connect to a database (a SQLite file or a live server) and show its tables to tick."""
+    switched_off = _source_switched_off(request, "sql")
+    if switched_off:
+        return switched_off
+    try:
+        registry.check_capacity()
+    except ServerBusy as error:
+        return _source_error(request, str(error))
+    handler = MemoryOnlyUploadHandler(
+        request, max_file_bytes=core_conf.get("MAX_FILE_MB") * MB, max_files=1
+    )
+    request.upload_handlers = [handler]
+    return _receive_db_connect(request, handler)
+
+
+@csrf_protect
+def _receive_db_connect(request, handler):
+    store = _store(request, create=True)
+    limits = conf.db_limits()
+    try:
+        if request.POST.get("mode") == "sqlite":
+            if handler.too_big:
+                raise UploadRejected(f"Larger than the {core_conf.get('MAX_FILE_MB')} MB limit.")
+            uploaded = request.FILES.get("file")
+            if uploaded is None:
+                raise UploadRejected("Choose a SQLite file (.db, .sqlite or .sqlite3).")
+            try:
+                data = uploaded.read()
+            finally:
+                uploaded.close()
+            tables = store.connect_sqlite(uploaded.name, data, limits)
+        else:
+            tables = store.connect_server(
+                _server_from(request.POST), limits, conf.get("DB_BLOCK_INTERNAL")
+            )
+    except UploadRejected as error:  # data-core logs the details (never the password)
+        logger.info("Database connect refused: %s", error)
+        return _source_error(request, str(error))
+    if not tables:
+        logger.info("Database has no tables: %s", store.pending.label)
+        return _source_error(request, "Connected, but this database has no tables or views.")
+    return render(
+        request,
+        "transform_data/partials/db_tables.html",
+        {"source": store.pending, "tables": tables},
+    )
+
+
+@require_POST
+def db_load(request):
+    """Load the ticked tables (and the query) from the connected database."""
+    switched_off = _source_switched_off(request, "sql")
+    if switched_off:
+        return switched_off
+    try:
+        registry.check_capacity()
+    except ServerBusy as error:
+        return _source_error(request, str(error))
+    store = _store(request)
+    if store is None:
+        return _source_error(request, "The database connection was closed. Connect again.")
+    label = store.pending.label if store.pending else "Database"
+    try:
+        names = store.load_from_database(
+            request.POST.get("source_id", ""),
+            request.POST.getlist("tables"),
+            request.POST.get("query", ""),
+            conf.db_limits(),
+            conf.get("DB_BLOCK_INTERNAL"),
+        )
+    except UploadRejected as error:
+        logger.info("Database load refused: %s", error)
+        return _source_error(request, str(error))
+    except Exception:  # an unexpected value in the data: say so instead of a blank 500
+        logger.exception("Database load failed unexpectedly: %s", label)
+        return _source_error(
+            request,
+            "These tables could not be read (an unexpected value in the data). Try fewer "
+            "tables, or a query that picks only the columns you need.",
+        )
+    messages.success(request, _loaded_message(store, label, names))
+    return _hx_home(names[-1])
+
+
+@require_POST
+def api_fetch(request):
+    """Fetch JSON from a web API into tables."""
+    switched_off = _source_switched_off(request, "api")
+    if switched_off:
+        return switched_off
+    try:
+        registry.check_capacity()
+    except ServerBusy as error:
+        return _source_error(request, str(error))
+    store = _store(request, create=True)
+    api_request = ApiRequest(
+        url=request.POST.get("url", "").strip(),
+        method=request.POST.get("method", "GET").upper(),
+        headers=request.POST.get("headers", ""),
+        body=request.POST.get("body", ""),
+    )
+    try:
+        names = store.add_api(
+            api_request, request.POST.get("rows_at", "").strip(), conf.api_limits()
+        )
+    except UploadRejected as error:  # includes ApiFailed; data-core never logs the headers
+        logger.info("API fetch refused: %s: %s", safe_url(api_request.url), error)
+        return _source_error(request, str(error))
+    messages.success(request, _loaded_message(store, safe_url(api_request.url), names))
+    return _hx_home(names[-1])
 
 
 @require_POST
@@ -550,6 +901,23 @@ def recipe_open(request):
     return _apply_recipe(request, store, json.dumps(recipe))
 
 
+@require_GET
+def recipe_template(request):
+    """A header-only CSV for a table the loaded recipe expects, to fill in and upload."""
+    store = _store(request)
+    name = request.GET.get("name", "")
+    table = next(
+        (t for t in (store.recipe_tables if store else []) if name_key(t.name) == name_key(name)),
+        None,
+    )
+    if table is None or not table.columns:
+        logger.info("Recipe template refused: no expected table %r", name)
+        return HttpResponseBadRequest("This recipe doesn't expect a table with that name.")
+    response = HttpResponse(downloads.header_csv(table.columns), content_type="text/csv")
+    response["Content-Disposition"] = content_disposition_header(True, f"{table.name}.csv")
+    return response
+
+
 def _apply_recipe(request, store: TransformStore, text: str):
     try:
         pipeline = downloads.read_recipe(text)
@@ -565,12 +933,15 @@ def _apply_recipe(request, store: TransformStore, text: str):
         messages.error(request, f"This recipe can't be used: {error}")
         store.clear_steps()
         return _home()
+    store.recipe_tables = list(pipeline.tables)  # after load_steps: shown until all are here
     if missing:
+        count = len(missing)
         messages.warning(
             request,
-            "This recipe expects tables called: "
+            f"This recipe expects {count} more table{'s' if count > 1 else ''}: "
             + ", ".join(missing)
-            + ". Upload them (with the same names) so every step can run.",
+            + ". See “This recipe needs” below for their columns, then add them with the "
+            "same names so every step can run.",
         )
     failed = store.failed
     if failed is not None:

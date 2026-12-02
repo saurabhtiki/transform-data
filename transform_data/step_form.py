@@ -3,13 +3,18 @@
 The form posts plain names:
     in_<role>      the table(s) for an input role (a list for a multi role like Append)
     p_<param>      a parameter (a list for COLUMNS / CHOICES; a checkbox for BOOLEAN)
+    p_<param>__<key>  one box of a "rows" parameter (calculations, sort order, filter
+                   tests): lists side by side, one entry per row
     output_mode    in_place | new
     output_name    the new table's name
 """
 
 from dataclasses import dataclass, field
 
+from .engine import ops_aggregate, ops_rows
+from .engine.ops_common import AGGREGATIONS_BY_KIND, column_kinds
 from .engine.params import (
+    ROW_KINDS,
     ParamKind,
     ParamSpec,
     collect_params,
@@ -33,6 +38,34 @@ class FieldView:
     value: object
     options: list[str] = field(default_factory=list)
     refresh: bool = False  # changing it redraws the form (other boxes depend on it)
+    kinds: dict[str, str] = field(default_factory=dict)  # column -> number / date / text
+    row_options: dict[str, list[list[str]]] = field(default_factory=dict)  # kind -> [value, label]
+
+    @property
+    def is_rows(self) -> bool:
+        return self.spec.kind in ROW_KINDS
+
+    @property
+    def rows_script_id(self) -> str:
+        return f"rows-{self.input_name}"
+
+    @property
+    def picked_script_id(self) -> str:
+        """Id of the JSON list holding a column box's ticks in their saved order."""
+        return f"picked-{self.input_name}"
+
+    @property
+    def rows_setup(self) -> dict:
+        """Everything the rows box needs, handed to Alpine as JSON."""
+        rows = [dict(row) for row in (self.value or []) if isinstance(row, dict)]
+        return {
+            "name": self.input_name,
+            "keys": list(ROW_KINDS.get(self.spec.kind, ())),
+            "rows": rows,
+            "columns": self.options,
+            "kinds": self.kinds,
+            "options": self.row_options,
+        }
 
     @property
     def input_name(self) -> str:
@@ -81,6 +114,67 @@ def _find(tables: dict[str, NamedFrame], name: str) -> NamedFrame | None:
     return next((t for held, t in tables.items() if name_key(held) == key), None)
 
 
+#: The second box of each rows kind: the choices it offers for a number / date / text column.
+SORT_DIRECTIONS_BY_KIND = {
+    "number": [["asc", "smallest first"], ["desc", "largest first"]],
+    "date": [["asc", "oldest first"], ["desc", "newest first"]],
+    "text": [["asc", "A → Z"], ["desc", "Z → A"]],
+}
+ROW_OPTIONS = {
+    ParamKind.COLUMN_AGGREGATIONS: {
+        kind: [list(pair) for pair in pairs] for kind, pairs in AGGREGATIONS_BY_KIND.items()
+    },
+    ParamKind.COLUMN_ORDER: SORT_DIRECTIONS_BY_KIND,
+    ParamKind.CONDITIONS: {
+        kind: [[name, name] for name in names]
+        for kind, names in ops_rows.COMPARISONS_BY_KIND.items()
+    },
+}
+
+
+def _read_rows(spec: ParamSpec, data) -> list[dict]:
+    """A rows box's posted lists, zipped back into one dict per row (blank rows dropped)."""
+    keys = ROW_KINDS[spec.kind]
+    lists = [data.getlist(f"p_{spec.name}__{key}") for key in keys]
+    count = max((len(values) for values in lists), default=0)
+    rows = []
+    for index in range(count):
+        row = {
+            key: (values[index] if index < len(values) else "")
+            for key, values in zip(keys, lists, strict=True)
+        }
+        if str(row.get("column", "")).strip():
+            rows.append(row)
+    return rows
+
+
+def upgrade_rows(operation: str, params: dict) -> dict:
+    """A saved step's params with older single-value settings shown as rows.
+
+    A step saved before these boxes became rows (one calculation for all columns, one
+    sort direction, one filter test) opens in the edit form already filled in.
+    """
+    params = dict(params)
+    if operation == "groupby_aggregate" and not params.get("calculations"):
+        params["calculations"] = [
+            {"column": column, "calc": calc}
+            for column, calc in ops_aggregate.read_calculations(params)
+        ]
+    elif operation == "pivot" and not params.get("calculations"):
+        params["calculations"] = [
+            {"column": column, "calc": calc}
+            for column, calc in ops_aggregate.read_calculations(params, "value_column")
+        ]
+    elif operation == "sort_rows" and not params.get("order"):
+        params["order"] = [
+            {"column": column, "direction": "asc" if ascending else "desc"}
+            for column, ascending in ops_rows.read_sort_order(params)
+        ]
+    elif operation == "filter_rows" and not params.get("conditions"):
+        params["conditions"] = ops_rows.read_conditions(params)
+    return params
+
+
 def read_raw(spec: OperationSpec, data) -> tuple[dict, dict]:
     """(inputs, raw param values) from the posted form (a QueryDict)."""
     inputs: dict = {}
@@ -90,7 +184,9 @@ def read_raw(spec: OperationSpec, data) -> tuple[dict, dict]:
     raw: dict = {}
     for param in spec.params:
         key = f"p_{param.name}"
-        if param.kind in LIST_KINDS:
+        if param.kind in ROW_KINDS:
+            raw[param.name] = _read_rows(param, data)
+        elif param.kind in LIST_KINDS:
             raw[param.name] = [value for value in data.getlist(key) if value]
         elif param.kind is ParamKind.BOOLEAN:
             raw[param.name] = data.get(key) == "on"
@@ -119,7 +215,8 @@ def build_form(
         output_name = data.get("output_name", "")
     elif existing is not None:
         inputs = dict(existing.get("inputs", {}))
-        raw = {p.name: default_value(p, existing.get("params", {})) for p in spec.params}
+        saved = upgrade_rows(operation, existing.get("params", {}))
+        raw = {p.name: default_value(p, saved) for p in spec.params}
         output_mode = existing["output"]["mode"]
         output_name = existing["output"]["name"]
     else:
@@ -134,27 +231,40 @@ def build_form(
         raw = {p.name: default_value(p) for p in spec.params}
         output_mode, output_name = spec.default_output, ""
 
+    needs_kinds = any(p.kind in ROW_KINDS or p.column_kinds for p in spec.params)
     columns_by_role: dict[str, list[str]] = {}
+    kinds_by_role: dict[str, dict[str, str]] = {}
     for role in spec.inputs:
         chosen = inputs.get(role.name)
         chosen_list = chosen if isinstance(chosen, list) else [chosen]
         merged: list[str] = []
+        kinds: dict[str, str] = {}
         for name in chosen_list:
             held = _find(tables, str(name or ""))
             if held is not None:
                 merged += [str(c) for c in held.frame.columns if str(c) not in merged]
+                if needs_kinds:
+                    kinds = {**column_kinds(held.frame), **kinds}
         columns_by_role[role.name] = merged
+        kinds_by_role[role.name] = kinds
 
     refreshers = {p.depends_on for p in spec.params if p.depends_on}
-    fields = [
-        FieldView(
-            spec=param,
-            value=raw.get(param.name),
-            options=option_columns(param, columns_by_role) or list(param.choices),
-            refresh=param.name in refreshers,
+    fields = []
+    for param in visible_params(spec.params, raw):
+        kinds = kinds_by_role.get(param.from_role, {})
+        options = option_columns(param, columns_by_role) or list(param.choices)
+        if param.column_kinds:
+            options = [column for column in options if kinds.get(column) in param.column_kinds]
+        fields.append(
+            FieldView(
+                spec=param,
+                value=raw.get(param.name),
+                options=options,
+                refresh=param.name in refreshers,
+                kinds=kinds if param.kind in ROW_KINDS else {},
+                row_options=ROW_OPTIONS.get(param.kind, {}),
+            )
         )
-        for param in visible_params(spec.params, raw)
-    ]
     roles = [
         RoleView(
             role.name,

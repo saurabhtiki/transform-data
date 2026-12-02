@@ -46,6 +46,93 @@ PANDAS_AGGREGATIONS = {
 #: are deliberately absent.
 NUMERIC_ONLY_AGGREGATIONS = {"sum", "mean", "median"}
 
+#: The three kinds of column a form tells apart, so each offers only the maths that fits.
+COLUMN_KINDS = ("number", "date", "text")
+
+#: Which calculations each kind of column offers, as (stored name, what the user reads).
+#: Text keeps to counting and picking: "the smallest city" is rarely what anyone meant.
+AGGREGATIONS_BY_KIND: dict[str, list[tuple[str, str]]] = {
+    "number": [
+        ("sum", "sum (add up)"),
+        ("mean", "average"),
+        ("median", "median (middle value)"),
+        ("min", "smallest"),
+        ("max", "largest"),
+        ("count", "count (filled values)"),
+        ("count_distinct", "count different values"),
+        ("first", "first"),
+        ("last", "last"),
+    ],
+    "date": [
+        ("min", "earliest"),
+        ("max", "latest"),
+        ("count", "count (filled values)"),
+        ("count_distinct", "count different values"),
+        ("first", "first"),
+        ("last", "last"),
+    ],
+    "text": [
+        ("count", "count (filled values)"),
+        ("count_distinct", "count different values"),
+        ("first", "first"),
+        ("last", "last"),
+    ],
+}
+
+#: How many filled values `column_kind` looks at when asked for a quick answer (a form).
+KIND_SAMPLE_SIZE = 500
+
+
+def column_kind(series: pd.Series, sample_size: int | None = None) -> str:
+    """'number', 'date' or 'text' - what a column holds.
+
+    Text that *all* reads as numbers (`1,250`) counts as a number, and text that all reads
+    as dates (`31-12-2008`) as a date, so a CSV column behaves like the real thing.
+    `sample_size` limits the check to the first filled values, for drawing a form quickly.
+    """
+    if pd.api.types.is_bool_dtype(series):
+        return "text"
+    if pd.api.types.is_numeric_dtype(series):
+        return "number"
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return "date"
+    present = series[series.notna() & ~blank_mask(series)]
+    if sample_size:
+        present = present.head(sample_size)
+    if present.empty:
+        return "text"
+    numbers, _ = to_numeric(present, "")
+    if numbers.notna().all():
+        return "number"
+    try:
+        dates, _ = to_datetime(present, "")
+    except (TypeError, ValueError, OverflowError) as error:
+        logger.debug("Could not read '%s' as dates: %s", series.name, error)
+        return "text"
+    return "date" if dates.notna().all() else "text"
+
+
+def column_kinds(frame: pd.DataFrame) -> dict[str, str]:
+    """Every column's kind, from a sample of each (for forms)."""
+    return {str(name): column_kind(frame[name], KIND_SAMPLE_SIZE) for name in frame.columns}
+
+
+def as_kind(series: pd.Series, column: str) -> tuple[pd.Series, str, list[str]]:
+    """The column converted to what it holds (numbers, dates or text), its kind, and
+    warnings naming values that wouldn't convert.
+
+    The kind is judged on the same sample the form uses, so a column the form offered as
+    numbers is read as numbers; a stray "n/a" further down becomes a blank, with a warning.
+    """
+    kind = column_kind(series, KIND_SAMPLE_SIZE)
+    if kind == "number":
+        values, warnings_out = to_numeric(series, column)
+    elif kind == "date":
+        values, warnings_out = to_datetime(series, column)
+    else:
+        values, warnings_out = series, []
+    return values, kind, warnings_out
+
 
 def source_frame(frames_by_role: dict, role: str = "source") -> pd.DataFrame:
     """The DataFrame for one role.

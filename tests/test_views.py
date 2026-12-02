@@ -36,7 +36,7 @@ def add(client, data):
 
 def test_empty_page_invites_an_upload(client):
     page = client.get("/transform/").content.decode()
-    assert "Start by uploading your data" in page
+    assert "Start by adding your data" in page
 
 
 def test_upload_makes_tables_and_shows_them(loaded):
@@ -78,8 +78,8 @@ def test_join_then_group_then_undo(loaded):
             "operation": "groupby_aggregate",
             "in_source": "sales with names",
             "p_group_by": ["City"],
-            "p_value_columns": ["Sales"],
-            "p_aggregation": "sum",
+            "p_calculations__column": ["Sales"],
+            "p_calculations__calc": ["sum"],
             "output_mode": "new",
             "output_name": "by city",
         },
@@ -106,7 +106,9 @@ def test_form_redraw_lists_the_chosen_tables_columns(loaded):
     page = loaded.post(
         "/transform/step/form/", {**JOIN, "in_right": "sales", "p_left_on": []}
     ).content.decode()
-    assert 'name="p_right_on" value="Invoice"' in page
+    # Column boxes post through hidden inputs (in tick order); the checkboxes carry the values.
+    right_on_box = page.split('id="picked-p_right_on"')[1].split("</fieldset>")[0]
+    assert 'value="Invoice"' in right_on_box
 
 
 def test_uploaded_table_used_by_a_step_cannot_be_removed(loaded):
@@ -184,7 +186,8 @@ def test_recipe_with_a_missing_table_says_which(loaded):
     page = loaded.post(
         "/transform/recipe/load/", {"recipe": csv_file("J.json", recipe)}, follow=True
     ).content.decode()
-    assert "expects tables called: customers" in page
+    assert "expects 1 more table: customers" in page
+    assert "This recipe needs these tables" in page
     assert "step 1 stopped" in page
 
 

@@ -46,7 +46,10 @@
   <fieldset class="fieldset">
     <legend class="fieldset-legend">{{ field.spec.label }}{% if not field.spec.required %} <span class="font-normal text-base-content/50">(optional)</span>{% endif %}</legend>
 
-    {% if field.kind == "column" or field.kind == "choice" %}
+    {% if field.is_rows %}
+      {% include "transform_data/partials/rows_field.html" %}
+
+    {% elif field.kind == "column" or field.kind == "choice" %}
       <select name="{{ field.input_name }}" class="select w-full" title="{{ field.spec.help }}"
         {% if field.refresh %}hx-post="{{ redraw_url }}" hx-trigger="change" hx-target="#step-dialog-body" hx-include="#step-form"{% endif %}>
         {% if field.kind == "column" %}<option value="" {% if not field.selected %}selected{% endif %}>{% if field.spec.required %}— choose a column —{% else %}— none —{% endif %}</option>{% endif %}
@@ -54,22 +57,46 @@
       </select>
 
     {% elif field.kind == "columns" or field.kind == "choices" %}
-      <div class="max-h-48 overflow-y-auto rounded-field border border-base-300 p-2" x-data>
-        {% if field.options|length > 4 %}
-        <div class="mb-1 flex gap-2 text-xs">
-          <button type="button" class="link link-hover" @click="$root.querySelectorAll('input[type=checkbox]').forEach(b => b.checked = true)" title="Tick every column">All</button>
-          <button type="button" class="link link-hover" @click="$root.querySelectorAll('input[type=checkbox]').forEach(b => b.checked = false)" title="Untick every column">None</button>
+      {% comment %} Ticks are sent in the order they were made (hidden inputs from `picked`), not table
+         order, so "Group by Country then City" puts Country first. The checkboxes have no name. {% endcomment %}
+      {{ field.selected|json_script:field.picked_script_id }}
+      <div x-data="{
+             picked: JSON.parse(document.getElementById('{{ field.picked_script_id }}').textContent),
+             boxes() { return [...this.$root.querySelectorAll('input[type=checkbox]')]; },
+             init() { const known = this.boxes().map(box => box.value); this.picked = this.picked.filter(value => known.includes(value)); },
+             toggle(value, on) { this.picked = this.picked.filter(item => item !== value); if (on) this.picked.push(value); },
+             all() { this.picked = [...this.picked, ...this.boxes().map(box => box.value).filter(value => !this.picked.includes(value))]; },
+             move(index, step) { const to = index + step; if (to < 0 || to >= this.picked.length) return; const list = [...this.picked]; [list[index], list[to]] = [list[to], list[index]]; this.picked = list; }
+           }">
+        <template x-for="value in picked" :key="value"><input type="hidden" name="{{ field.input_name }}" :value="value"></template>
+        <div class="max-h-48 overflow-y-auto rounded-field border border-base-300 p-2">
+          {% if field.options|length > 4 %}
+          <div class="mb-1 flex gap-2 text-xs">
+            <button type="button" class="link link-hover" @click="all()" title="Tick every column">All</button>
+            <button type="button" class="link link-hover" @click="picked = []" title="Untick every column">None</button>
+          </div>
+          {% endif %}
+          <div class="grid gap-x-3 sm:grid-cols-2">
+          {% for option in field.options %}
+            <label class="label cursor-pointer justify-start gap-2 py-0.5 text-base-content">
+              <input type="checkbox" class="checkbox checkbox-xs" value="{{ option }}" {% if field.selected|has:option %}checked{% endif %}
+                     :checked="picked.includes($el.value)" @change="toggle($el.value, $el.checked)">
+              <span class="truncate">{{ option }}</span>
+            </label>
+          {% empty %}
+            <p class="text-sm text-base-content/60">Choose a table first.</p>
+          {% endfor %}
+          </div>
         </div>
-        {% endif %}
-        <div class="grid gap-x-3 sm:grid-cols-2">
-        {% for option in field.options %}
-          <label class="label cursor-pointer justify-start gap-2 py-0.5 text-base-content">
-            <input type="checkbox" class="checkbox checkbox-xs" name="{{ field.input_name }}" value="{{ option }}" {% if field.selected|has:option %}checked{% endif %}>
-            <span class="truncate">{{ option }}</span>
-          </label>
-        {% empty %}
-          <p class="text-sm text-base-content/60">Choose a table first.</p>
-        {% endfor %}
+        <div class="mt-1 flex flex-wrap items-center gap-1 text-xs" x-show="picked.length > 1" x-cloak>
+          <span class="text-base-content/60" title="Columns come out in this order. For grouping, the first one is the outer group, e.g. Country then City.">Order:</span>
+          <template x-for="(value, index) in picked" :key="value">
+            <span class="badge badge-sm badge-outline gap-1">
+              <span x-text="(index + 1) + '. ' + value"></span>
+              <button type="button" class="opacity-60 hover:opacity-100 disabled:opacity-20" :disabled="index === 0" @click="move(index, -1)" title="Move earlier">←</button>
+              <button type="button" class="opacity-60 hover:opacity-100 disabled:opacity-20" :disabled="index === picked.length - 1" @click="move(index, 1)" title="Move later">→</button>
+            </span>
+          </template>
         </div>
       </div>
 
