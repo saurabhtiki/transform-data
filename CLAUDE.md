@@ -4,4 +4,4 @@ Scope: `docs/project.md`. Current plan: `docs/plan.md`. Loading + formulas live 
 `transform_data/engine` is ported from the Streamlit prototype; keep it Django-free.
 
 # Current phase
-Phase 4 done: several calculations per Group / Pivot, rank + sort + filter understand dates, per-column sort direction, filter AND / OR. Follow-up: wide resizable dialogs, column boxes keep tick order (1047 tests).
+Phase 5 done (A setup, B suggest + review + accept, C chat, one-click answers, one auto-retry, follow-ups). 1159 tests.

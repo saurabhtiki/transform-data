@@ -153,10 +153,18 @@
           {% else %}
           <p class="text-sm text-base-content/70">No steps yet. Each step changes a table — for example “Remove duplicates” or “Add a calculated column”.</p>
           {% endif %}
-          <button type="button" class="btn btn-primary btn-sm"
-            hx-get="{% url 'transform_data:step_picker' %}?table={{ current.name|urlencode }}"
-            hx-target="#step-dialog-body" hx-on::after-request="step_dialog.showModal()"
-            title="Choose what to do next, e.g. filter rows, join two tables or add a formula">+ Add a step</button>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-primary btn-sm flex-1"
+              hx-get="{% url 'transform_data:step_picker' %}?table={{ current.name|urlencode }}"
+              hx-target="#step-dialog-body" hx-on::after-request="step_dialog.showModal()"
+              title="Choose what to do next, e.g. filter rows, join two tables or add a formula">+ Add a step</button>
+            {% if ai_on %}
+            <button type="button" class="btn btn-secondary btn-soft btn-sm flex-1"
+              hx-get="{% url 'transform_data:ai_dialog' %}"
+              hx-target="#ai-dialog-body" hx-on::after-request="ai_dialog.showModal()"
+              title="Describe what you want in plain English; the AI suggests steps for you to check and accept">✨ Transform with AI</button>
+            {% endif %}
+          </div>
           {% if steps|length > 1 %}
           <form method="post" action="{% url 'transform_data:steps_clear' %}" onsubmit="return confirm('Remove all {{ steps|length }} steps? Your uploaded tables stay as they are.')" class="text-center">
             {% csrf_token %}<button class="link link-hover text-xs text-base-content/60" title="Remove every step; uploaded tables stay">Remove all steps</button>
@@ -201,6 +209,12 @@
 </dialog>
 
 {% if tables %}
+{% if ai_on %}
+<dialog id="ai_dialog" class="modal">
+  <div class="modal-box" id="ai-dialog-body" style="width: min(95vw, 56rem); max-width: 95vw; max-height: 92vh; resize: both;"><span class="loading loading-spinner"></span></div>
+  <form method="dialog" class="modal-backdrop"><button>close</button></form>
+</dialog>
+{% endif %}
 <dialog id="download_dialog" class="modal">
   <div class="modal-box">
     <h3 class="text-lg font-semibold">Download</h3>

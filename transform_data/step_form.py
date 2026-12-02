@@ -40,6 +40,7 @@ class FieldView:
     refresh: bool = False  # changing it redraws the form (other boxes depend on it)
     kinds: dict[str, str] = field(default_factory=dict)  # column -> number / date / text
     row_options: dict[str, list[list[str]]] = field(default_factory=dict)  # kind -> [value, label]
+    id_prefix: str = ""  # "ai-" when the form is shown in the AI dialog (ids stay unique)
 
     @property
     def is_rows(self) -> bool:
@@ -47,12 +48,12 @@ class FieldView:
 
     @property
     def rows_script_id(self) -> str:
-        return f"rows-{self.input_name}"
+        return f"{self.id_prefix}rows-{self.input_name}"
 
     @property
     def picked_script_id(self) -> str:
         """Id of the JSON list holding a column box's ticks in their saved order."""
-        return f"picked-{self.input_name}"
+        return f"{self.id_prefix}picked-{self.input_name}"
 
     @property
     def rows_setup(self) -> dict:

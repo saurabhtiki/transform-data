@@ -3,6 +3,7 @@ Recipe dialogs. Data lives in memory only (state.TransformStore), one store per 
 
 import json
 import logging
+from functools import wraps
 from urllib.parse import urlencode
 
 import pandas as pd
@@ -21,15 +22,18 @@ from django.urls import reverse
 from django.utils.http import content_disposition_header
 from django.utils.module_loading import import_string
 from django.views.decorators.csrf import csrf_exempt, csrf_protect
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from django_datatable.datatable import CHOICE, DATE, NUMBER, TEXT, YES_NO, Column, RowsTable
 
 from . import conf, downloads
+from .ai.proposal import headline
+from .ai.providers import PROVIDERS, AiFailed
 from .engine.exceptions import PipelineStorageError, TransformError, TransformExportError
 from .engine.ops_derive import formula_preview
-from .engine.pipeline import step_headline
+from .engine.params import ParamKind, visible_params
+from .engine.pipeline import step_headline, validate_step
 from .engine.registry import get_operation
-from .engine.workspace import name_key
+from .engine.workspace import columns_of, name_key
 from .profile import table_profile as profile_of
 from .state import StepRefused, TransformStore, registry
 from .step_form import build_form, picker_groups, read_step
@@ -93,6 +97,7 @@ def home(request):
         "db_kinds": KINDS,
         "db_ports": DEFAULT_PORTS,
         "recipe_needs": downloads.recipe_needs(store) if store else [],
+        "ai_on": bool(conf.get("AI_PROVIDERS")),
     }
     if current is not None:
         table = _preview_table(request, current)
@@ -703,10 +708,35 @@ def step_form(request):
     return render(request, "transform_data/partials/step_form.html", _form_context(form))
 
 
-def _form_context(form, error: str = "") -> dict:
+def _step_ui(proposal_id: str = "", index: int = 0) -> dict:
+    """Where the step form posts and redraws: the step dialog, or (with a proposal_id) the
+    AI dialog, editing suggested step `index`. Ids differ so both can be on the page."""
+    if not proposal_id:
+        return {
+            "form_id": "step-form",
+            "target": "#step-dialog-body",
+            "save_url": reverse("transform_data:step_save"),
+            "redraw_url": reverse("transform_data:step_form"),
+            "check_id": "formula-check",
+        }
+    return {
+        "form_id": "ai-step-form",
+        "target": "#ai-work",
+        "save_url": reverse("transform_data:ai_step_save"),
+        "redraw_url": reverse("transform_data:ai_step_form"),
+        "check_id": "ai-formula-check",
+        "ai": True,
+        "proposal_id": proposal_id,
+        "index": index,
+        "number": index + 1,
+    }
+
+
+def _form_context(form, error: str = "", ui: dict | None = None) -> dict:
     return {
         "form": form,
         "error": error,
+        "ui": ui or _step_ui(),
         "functions": [
             (name, help_text) for name, help_text in FUNCTIONS.items() if name not in AGGREGATES
         ],
@@ -772,6 +802,17 @@ def formula_check(request):
     if not formula.strip():
         return render(request, "transform_data/partials/formula_check.html", context)
     tables = _form_tables(store, editing and bool(store.steps)) if store else {}
+    if store and request.POST.get("proposal_id"):  # editing a step the AI suggested
+        try:
+            _, before = store.ai_tables(request.POST["proposal_id"])
+            index = int(request.POST.get("ai_index", ""))
+            if not 0 <= index < len(before):
+                raise AiFailed("That step is no longer in the list.")
+            tables = before[index]
+        except (AiFailed, ValueError) as error:
+            logger.info("Formula check on a suggested step refused: %s", error)
+            context["error"] = str(error) if isinstance(error, AiFailed) else "Unknown step."
+            return render(request, "transform_data/partials/formula_check.html", context)
     held = next((t for n, t in tables.items() if name_key(n) == name_key(table_name)), None)
     if held is None:
         context["error"] = "Choose a table first."
@@ -782,6 +823,403 @@ def formula_check(request):
         except FormulaError as error:
             context["error"] = str(error)
     return render(request, "transform_data/partials/formula_check.html", context)
+
+
+# ---------- Transform with AI: provider, key, model ----------
+
+AI_DIALOG = "transform_data/partials/ai_dialog.html"
+AI_TEST_RESULT = "transform_data/partials/ai_test_result.html"
+AI_WORK = "transform_data/partials/ai_work.html"
+AI_MAX_REQUEST_CHARS = 2000
+
+
+def _ai_context(store: TransformStore | None, **extra) -> dict:
+    allowed = conf.get("AI_PROVIDERS")
+    saved = store.ai_settings if store else None
+    return {
+        # the provider the form opens on: the saved one, if still allowed
+        "start_provider": (
+            saved.provider if saved and saved.provider in allowed else next(iter(allowed), "")
+        ),
+        "store_missing": store is None,
+        "ai_settings": store.ai_settings if store else None,
+        "providers": [(key, label) for key, label in PROVIDERS.items() if key in allowed],
+        **(_ai_work_context(store) if store and store.ai_settings else {}),
+        **extra,
+    }
+
+
+def _ai_off(request) -> HttpResponse | None:
+    if conf.get("AI_PROVIDERS"):
+        return None
+    logger.info("Transform with AI asked for, but AI_PROVIDERS is empty")
+    return render(request, AI_TEST_RESULT, {"error": "Transform with AI is switched off here."})
+
+
+def _ai_view(view):
+    """Every AI page: answers "switched off" when AI_PROVIDERS is empty."""
+
+    @wraps(view)
+    def checked(request, *args, **kwargs):
+        return _ai_off(request) or view(request, *args, **kwargs)
+
+    return checked
+
+
+@require_GET
+def ai_dialog(request):
+    """Dialog body: the saved AI settings, or the form to set them (?change=1)."""
+    if not request.headers.get("HX-Request"):
+        return _home()
+    off = _ai_off(request)
+    if off:
+        return off
+    store = _store(request)
+    return render(request, AI_DIALOG, _ai_context(store, change=bool(request.GET.get("change"))))
+
+
+@require_POST
+def ai_test(request):
+    """Test connection: list the provider's models with this key, then show them to pick."""
+    off = _ai_off(request)
+    if off:
+        return off
+    store = _store(request)
+    provider = request.POST.get("provider", "")
+    try:
+        if store is None:
+            raise AiFailed("Your data was cleared. Upload it again, then set up the AI.")
+        if provider not in conf.get("AI_PROVIDERS"):
+            raise AiFailed("Pick a provider from the list.")
+        candidate = store.test_ai(
+            provider,
+            request.POST.get("base_url", ""),
+            request.POST.get("api_key", ""),
+            conf.get("AI_TIMEOUT"),
+        )
+    except AiFailed as error:  # logged in ai.providers (never the key)
+        logger.info("AI connection test failed: %s", error)
+        return render(request, AI_TEST_RESULT, {"error": str(error)})
+    saved = store.ai_settings
+    return render(
+        request,
+        AI_TEST_RESULT,
+        {
+            "models": candidate.models,
+            "current": saved.model if saved else "",
+            "candidate": candidate.settings,
+            "candidate_id": candidate.candidate_id,
+        },
+    )
+
+
+@require_POST
+def ai_model(request):
+    """Save the tested provider and key with the picked model."""
+    off = _ai_off(request)
+    if off:
+        off["HX-Retarget"] = "#ai-model-error"
+        return off
+    store = _store(request)
+    try:
+        if store is None:
+            raise AiFailed("Your data was cleared. Upload it again, then set up the AI.")
+        store.choose_ai_model(
+            request.POST.get("model", ""),
+            tuple(conf.get("AI_PROVIDERS")),
+            request.POST.get("candidate_id", ""),
+        )
+    except AiFailed as error:
+        logger.info("AI model not saved: %s", error)
+        response = render(request, AI_TEST_RESULT, {"error": str(error)})
+        response["HX-Retarget"] = "#ai-model-error"
+        return response
+    return render(request, AI_DIALOG, _ai_context(store, saved=True))
+
+
+@require_POST
+def ai_forget(request):
+    """Forget the key, provider and model."""
+    store = _store(request)
+    if store is not None:
+        store.forget_ai()
+    return render(request, AI_DIALOG, _ai_context(store, forgotten=True))
+
+
+# ---------- Transform with AI: ask, review, accept ----------
+
+
+def _ai_work_context(store: TransformStore, **extra) -> dict:
+    """The work area under the settings: the chat, then the suggested steps to review (with
+    a box to ask for changes), else the request box. The AI's last question gives buttons."""
+    turns = store.ai_turns
+    last = turns[-1] if turns else None
+    columns: list[str] = []
+    pin_groups = []
+    for name, table in store.result.items():
+        names = [str(column) for column in table.frame.columns]
+        columns += [column for column in names if column not in columns]
+        pin_groups.append((name, [(json.dumps([name, column]), column) for column in names]))
+    options = store.ai_ask_options
+    context = {
+        "chat": turns,
+        "chat_limit": conf.get("AI_CHAT_MESSAGES"),
+        "choices": last.choices if last is not None and last.role == "assistant" else [],
+        "text": "",
+        "pinned": options.get("pinned", []),
+        "samples": options.get("samples", True),
+        "pin_groups": pin_groups,
+        "mention_columns": columns,
+        "sample_rows": conf.get("AI_SAMPLE_ROWS"),
+        "timeout": conf.get("AI_TIMEOUT"),
+    }
+    proposal = store.ai_proposal
+    if proposal is not None and not extra.get("ask"):  # (even with 0 steps left)
+        return {**context, **_ai_review_context(store, proposal.proposal_id), **extra}
+    return {**context, "ask": True, **extra}
+
+
+def _ai_review_context(store: TransformStore, proposal_id: str, **extra) -> dict:
+    proposal, before = store.ai_tables(proposal_id)
+    rows = []
+    for index, (item, tables) in enumerate(zip(proposal.steps, before, strict=True)):
+        row = {"index": index, "item": item, "headline": headline(item)}
+        if item.step is not None:
+            spec = get_operation(item.step["operation"])
+            params = item.step.get("params", {})
+            inputs = item.step.get("inputs", {})
+            row["uses"] = _ai_columns_used(spec, params)
+            row["pickers"] = [
+                {
+                    "param": param.name,
+                    "label": param.label,
+                    "value": str(params.get(param.name) or ""),
+                    "options": columns_of(tables, str(inputs.get(param.from_role) or "")),
+                }
+                for param in visible_params(spec.params, params)
+                if param.kind is ParamKind.COLUMN
+            ]
+        rows.append(row)
+    return {"proposal": proposal, "rows": rows, **extra}
+
+
+def _ai_columns_used(spec, params: dict) -> list[str]:
+    """The columns a step reads, for the review (e.g. Basic, DA, HRA)."""
+    try:
+        by_role = spec.required_columns(params)
+    except (TransformError, ValueError, TypeError, KeyError, AttributeError) as error:
+        logger.info("Could not list the columns of AI step %s: %s", spec.operation, error)
+        return []
+    used: list[str] = []
+    for columns in by_role.values():
+        used += [str(column) for column in columns if column and str(column) not in used]
+    return used
+
+
+def _ai_work(request, store: TransformStore | None, **extra) -> HttpResponse:
+    if store is None:
+        logger.info("AI work area asked for, but the data was cleared")
+        context = {"ask": True, "error": "Your data was cleared. Upload it again."}
+        return render(request, AI_WORK, context)
+    if store.ai_settings is None:
+        logger.info("AI work area asked for, but the AI is not set up")
+        context = {"ask": True, "error": "Set up the AI first: close this and open it again."}
+        return render(request, AI_WORK, context)
+    try:
+        context = _ai_work_context(store, **extra)
+    except AiFailed as error:  # the suggestion went (another tab)
+        context = _ai_work_context(store, ask=True, error=str(error))
+    return render(request, AI_WORK, context)
+
+
+def _ai_pins(store: TransformStore, values: list[str]) -> list[tuple[str, str]]:
+    """The ticked (table, column) pairs that still exist."""
+    pins = []
+    for value in values:
+        try:
+            table_name, column = json.loads(value)
+        except (ValueError, TypeError):
+            continue
+        held = store.table(str(table_name))
+        if held is not None and str(column) in [str(c) for c in held.frame.columns]:
+            pins.append((held.name, str(column)))
+    return pins
+
+
+def _ai_index(request) -> int:
+    try:
+        return int(request.POST.get("index", request.GET.get("index", "")))
+    except ValueError:
+        return -1
+
+
+@require_POST
+@_ai_view
+def ai_ask(request):
+    """Send the request (or a follow-up, or the answer to the AI's question) to the AI;
+    show the suggested steps, or its question."""
+    store = _store(request)
+    if store is None:
+        return _ai_work(request, None)
+    text = request.POST.get("request", "").replace("\r\n", "\n").strip()
+    samples = request.POST.get("samples") == "on"
+    pins = _ai_pins(store, request.POST.getlist("pin"))
+    pinned = request.POST.getlist("pin")
+    kept = {"text": text, "samples": samples, "pinned": pinned}
+    try:
+        if not text:
+            raise AiFailed("Type what you want, e.g. “total = quantity * price”.")
+        if len(text) > AI_MAX_REQUEST_CHARS:
+            raise AiFailed(f"Keep the request under {AI_MAX_REQUEST_CHARS:,} characters.")
+        rows = conf.get("AI_SAMPLE_ROWS") if samples else 0
+        store.ai_ask_options = {"pinned": pinned, "samples": samples}
+        store.ask_ai(text, pins, rows, conf.get("AI_TIMEOUT"), conf.get("AI_CHAT_MESSAGES"))
+    except AiFailed as error:  # logged where it happened (never the key)
+        logger.info("AI request failed: %s", error)
+        return _ai_work(request, store, **kept, error=str(error))
+    return _ai_work(request, store)
+
+
+@require_POST
+@_ai_view
+def ai_new_chat(request):
+    """Forget the chat and the suggestion; the AI settings stay."""
+    store = _store(request)
+    if store is not None:
+        store.new_ai_chat()
+    return _ai_work(request, store)
+
+
+@require_POST
+@_ai_view
+def ai_discard(request):
+    """Drop the suggestion; the request box comes back with the same text."""
+    store = _store(request)
+    proposal = store.discard_ai() if store else None
+    return _ai_work(request, store, ask=True, text=proposal.request if proposal else "")
+
+
+@require_POST
+@_ai_view
+def ai_step_remove(request):
+    store = _store(request)
+    try:
+        if store is not None:
+            store.remove_ai_step(request.POST.get("proposal_id", ""), _ai_index(request))
+    except AiFailed as error:
+        logger.info("AI step not removed: %s", error)
+        return _ai_work(request, store, error=str(error))
+    return _ai_work(request, store)
+
+
+@require_POST
+@_ai_view
+def ai_step_setting(request):
+    """Change one column of a suggested step (the dropdown on the review)."""
+    store = _store(request)
+    try:
+        if store is not None:
+            store.change_ai_setting(
+                request.POST.get("proposal_id", ""),
+                _ai_index(request),
+                request.POST.get("param", ""),
+                request.POST.get("value", ""),
+            )
+    except AiFailed as error:
+        logger.info("AI step not changed: %s", error)
+        return _ai_work(request, store, error=str(error))
+    return _ai_work(request, store)
+
+
+def _ai_step_tables(store: TransformStore, proposal_id: str, index: int):
+    """(the suggested step, the tables before it). Raises AiFailed."""
+    proposal, before = store.ai_tables(proposal_id)
+    if not 0 <= index < len(proposal.steps) or proposal.steps[index].step is None:
+        raise AiFailed("That step can't be edited. Remove it.")
+    return proposal.steps[index].step, before[index]
+
+
+@require_http_methods(["GET", "POST"])
+@_ai_view
+def ai_step_form(request):
+    """The usual step form, filled with a suggested step. GET = open, POST = redraw."""
+    store = _store(request)
+    data = request.POST if request.method == "POST" else request.GET
+    proposal_id, index = data.get("proposal_id", ""), _ai_index(request)
+    if store is None:
+        return _ai_work(request, None)
+    try:
+        step, tables = _ai_step_tables(store, proposal_id, index)
+    except AiFailed as error:
+        logger.info("AI step form refused: %s", error)
+        return _ai_work(request, store, error=str(error))
+    form = build_form(
+        step["operation"],
+        tables,
+        data=request.POST if request.method == "POST" else None,
+        existing=step if request.method == "GET" else None,
+    )
+    return _ai_step_render(request, form, proposal_id, index)
+
+
+def _ai_step_render(request, form, proposal_id: str, index: int, error: str = ""):
+    form.editing = True
+    for field in form.fields:
+        field.id_prefix = "ai-"
+    return render(
+        request,
+        "transform_data/partials/step_form.html",
+        _form_context(form, error, _step_ui(proposal_id, index)),
+    )
+
+
+@require_POST
+@_ai_view
+def ai_step_save(request):
+    """Put the edited step back in the suggestion (the real steps are not touched)."""
+    store = _store(request)
+    proposal_id, index = request.POST.get("proposal_id", ""), _ai_index(request)
+    if store is None:
+        return _ai_work(request, None)
+    try:
+        step, tables = _ai_step_tables(store, proposal_id, index)
+    except AiFailed as error:
+        logger.info("AI step not saved: %s", error)
+        return _ai_work(request, store, error=str(error))
+    operation = step["operation"]
+    try:
+        edited = read_step(operation, request.POST, tables)
+        validate_step(edited, tables)
+        store.replace_ai_step(proposal_id, index, edited)
+    except TransformError as error:
+        logger.info("AI step edit refused: %s", error)
+        form = build_form(operation, tables, data=request.POST)
+        return _ai_step_render(request, form, proposal_id, index, str(error))
+    except AiFailed as error:
+        logger.info("AI step not saved: %s", error)
+        return _ai_work(request, store, error=str(error))
+    return _ai_work(request, store)
+
+
+@require_POST
+@_ai_view
+def ai_accept(request):
+    """Add every suggested step (all or none), then show the page."""
+    store = _store(request)
+    if store is None:
+        logger.info("AI steps not added: the data was cleared")
+        messages.error(request, "Your data was cleared. Upload it again.")
+        return _hx_home()
+    try:
+        outcomes = store.accept_ai(request.POST.get("proposal_id", ""))
+    except (AiFailed, StepRefused) as error:
+        logger.info("AI steps not added: %s", error)
+        return _ai_work(request, store, error=str(error))
+    first, last = outcomes[0].index + 1, outcomes[-1].index + 1
+    numbers = f"step {first}" if first == last else f"steps {first}–{last}"
+    notes = " ".join(f"Note: {outcome.message}" for outcome in outcomes if outcome.message)
+    messages.success(request, f"Added {numbers} from the AI's suggestion. {notes}".strip())
+    return _hx_home(outcomes[-1].output_name)
 
 
 # ---------- downloads ----------

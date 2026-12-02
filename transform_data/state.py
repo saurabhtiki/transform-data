@@ -10,6 +10,7 @@ so "undo the last step" is exact.
 """
 
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -43,7 +44,20 @@ from data_core.loading import (
 )
 from data_core.store import MB, Dataset, DataStore, StoreRegistry
 
+from .ai import prompt
+from .ai.proposal import (
+    UNREADABLE,
+    ChatTurn,
+    Proposal,
+    ProposedStep,
+    check_steps,
+    parse_reply,
+    read_proposal,
+    recheck_settings,
+)
+from .ai.providers import AiFailed, AiSettings, chat, list_models
 from .engine.exceptions import TransformError
+from .engine.params import ParamKind
 from .engine.pipeline import (
     StepOutcome,
     TransformStep,
@@ -54,8 +68,9 @@ from .engine.pipeline import (
     replace_last_step,
     validate_step,
 )
+from .engine.registry import get_operation
 from .engine.template import PipelineTable
-from .engine.workspace import NamedFrame, name_key, suggest_frame_name
+from .engine.workspace import NamedFrame, columns_of, name_key, suggest_frame_name
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +78,9 @@ SESSION_KEY = "transform_data_store"
 PENDING_MINUTES = 10  # how long a database connection (or a checked file) waits for "Load"
 PREVIEW_TOP = 10  # rows shown from the top of a file before loading …
 PREVIEW_BOTTOM = 5  # … and from the bottom (e.g. a Total row)
+AI_GONE_MESSAGE = (
+    "This suggestion was replaced or accepted (perhaps in another tab). Ask the AI again."
+)
 GONE_MESSAGE = (
     f"These files are no longer waiting (after {PENDING_MINUTES} minutes, or other files "
     "were picked since). Pick the files again."
@@ -151,8 +169,28 @@ class ColumnFix:
         return {"number": "numbers", "date": "dates", "boolean": "yes / no values"}[self.kind]
 
 
+@dataclass
+class AiCandidate:
+    """AI settings that passed "Test connection", waiting for the user to pick a model."""
+
+    settings: AiSettings
+    models: list[str]
+    made_at: float = field(default_factory=time.monotonic)
+    # Sent with the model list, so "Save" can't pick up a test made since in another tab.
+    candidate_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @property
+    def expired(self) -> bool:
+        return _expired(self.made_at)
+
+
 class StepRefused(Exception):
-    """The step can't be added. The message is shown to the user as it is."""
+    """The step can't be added. The message is shown to the user as it is. `index` = the
+    position of the step that failed on the data, when one did."""
+
+    def __init__(self, message: str, index: int | None = None):
+        super().__init__(message)
+        self.index = index
 
 
 class TransformStore(DataStore):
@@ -167,6 +205,233 @@ class TransformStore(DataStore):
         self._staged: StagedLoad | None = None
         # The tables a loaded recipe expects, to show what is still missing.
         self.recipe_tables: list[PipelineTable] = []
+        # Transform with AI: provider, key and model. In memory only (never the session
+        # database, never logged); gone when this store is discarded.
+        self.ai_settings: AiSettings | None = None
+        self._ai_candidate: AiCandidate | None = None
+        self.ai_proposal: Proposal | None = None  # suggested steps waiting for Accept
+        self.ai_chat: list[ChatTurn] = []  # the last messages with the AI, oldest first
+        self.ai_ask_options: dict = {}  # pins and samples of the last request (the form)
+
+    # ---------- Transform with AI: settings ----------
+
+    def test_ai(self, provider: str, base_url: str, api_key: str, timeout: float) -> AiCandidate:
+        """Check the provider and key by listing its models; keep them until a model is
+        picked. A blank key re-uses the saved one when provider and address are unchanged.
+        Raises AiFailed with a plain message."""
+        saved = self.ai_settings
+        base_url = base_url.strip() if provider == "openai" else ""
+        api_key = api_key.strip()
+        if not api_key and saved and (saved.provider, saved.base_url) == (provider, base_url):
+            api_key = saved.api_key
+        settings = AiSettings(provider=provider, base_url=base_url, api_key=api_key)
+        candidate = AiCandidate(settings=settings, models=list_models(settings, timeout))
+        with self.lock:
+            self._ai_candidate = candidate
+        return candidate
+
+    @property
+    def ai_candidate(self) -> AiCandidate | None:
+        with self.lock:
+            if self._ai_candidate is not None and self._ai_candidate.expired:
+                self._ai_candidate = None
+            return self._ai_candidate
+
+    def choose_ai_model(
+        self, model: str, allowed: tuple[str, ...], candidate_id: str
+    ) -> AiSettings:
+        """Save the tested settings with the picked model (if its provider is still allowed)."""
+        with self.lock:
+            candidate = self.ai_candidate
+            if candidate is not None and candidate.candidate_id != candidate_id:
+                logger.info("AI model not saved: another connection test was made since")
+                raise AiFailed(
+                    "You tested another connection since (perhaps in another tab). "
+                    "Test the connection again."
+                )
+            if candidate is None:
+                raise AiFailed(
+                    f"The connection test is too old (over {PENDING_MINUTES} minutes). "
+                    "Test the connection again."
+                )
+            if candidate.settings.provider not in allowed:
+                raise AiFailed("This provider is switched off here. Pick another one.")
+            if model not in candidate.models:
+                raise AiFailed("Pick a model from the list.")
+            candidate.settings.model = model
+            self.ai_settings, self._ai_candidate = candidate.settings, None
+            return self.ai_settings
+
+    def forget_ai(self) -> None:
+        with self.lock:
+            self.ai_settings = self._ai_candidate = None
+
+    # ---------- Transform with AI: suggested steps ----------
+
+    def ask_ai(
+        self,
+        request: str,
+        pins: list[tuple[str, str]],
+        sample_rows: int,
+        timeout: float,
+        keep_messages: int = 10,
+    ) -> Proposal:
+        """Send the request (with the chat so far, the tables, steps, the current suggestion
+        and pinned columns) and keep the suggested steps, checked on a copy of the tables.
+        An answer that can't be used is sent back once to be fixed. Nothing changes until
+        accept_ai. A question leaves the current suggestion as it is. Raises AiFailed."""
+        with self.lock:  # `result` is replaced, never changed, so it can be read outside the lock
+            settings, tables, steps = self.ai_settings, self.result, list(self.steps)
+            history = [{"role": turn.role, "content": turn.content} for turn in self.ai_chat]
+            current = self.ai_proposal
+            suggestion = [item.step for item in current.steps if item.step] if current else []
+        if settings is None:
+            raise AiFailed("Set up the AI first: pick a provider, test the key, pick a model.")
+        message = prompt.user_message(request, tables, steps, pins, sample_rows, suggestion)
+        messages = [*history, {"role": "user", "content": message}]
+        system = prompt.system_prompt()
+        answer = chat(settings, system, messages, timeout)
+        try:
+            reply = parse_reply(answer)
+            proposal = read_proposal(reply, request, tables)
+            problems = proposal.problems
+        except AiFailed as error:
+            problems = ["Not valid JSON." if str(error) == UNREADABLE else str(error)]
+        if problems:  # one more try, told what was wrong
+            logger.info("AI answer can't be used (%s problems); asking once more", len(problems))
+            messages += [
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": prompt.fix_message(problems)},
+            ]
+            reply = parse_reply(chat(settings, system, messages, timeout))
+            proposal = read_proposal(reply, request, tables)
+            proposal.retried = True
+        proposal.checked_on = tables
+        steps_count = len(proposal.steps)
+        shown = (
+            proposal.question
+            or proposal.explain
+            or (f"Suggested {steps_count} step{'s' if steps_count != 1 else ''}.")
+        )
+        with self.lock:
+            if not proposal.question:
+                if tables is not self.result:  # changed meanwhile (another tab): check again later
+                    proposal.before, proposal.checked_on = [], None
+                self.ai_proposal = proposal
+                self.refresh_memory()
+            self.ai_chat += [
+                ChatTurn("user", request, request),
+                ChatTurn(
+                    "assistant", json.dumps(reply, ensure_ascii=False), shown, proposal.choices
+                ),
+            ]
+            del self.ai_chat[: max(0, len(self.ai_chat) - keep_messages)]
+            while self.ai_chat and self.ai_chat[0].role != "user":
+                del self.ai_chat[0]  # the AI needs the chat to start with the user
+        return proposal
+
+    def new_ai_chat(self) -> None:
+        """Forget the chat and the suggestion (the AI settings stay)."""
+        with self.lock:
+            self.ai_chat, self.ai_proposal, self.ai_ask_options = [], None, {}
+
+    @property
+    def ai_turns(self) -> list[ChatTurn]:
+        with self.lock:
+            return list(self.ai_chat)
+
+    def ai_tables(self, proposal_id: str) -> tuple[Proposal, list[dict[str, NamedFrame]]]:
+        """The suggestion, checked on today's tables, and the tables before each step."""
+        with self.lock:
+            proposal = self._proposal(proposal_id)
+            return proposal, self._ai_check(proposal)
+
+    def _ai_check(self, proposal: Proposal, changed: bool = False) -> list[dict[str, NamedFrame]]:
+        """Dry-run the suggested steps again only when they or the tables changed (a dry run
+        works on the full data)."""
+        if changed or proposal.checked_on is not self.result:
+            proposal.before = check_steps(proposal.steps, self.result)
+            proposal.checked_on = self.result
+        return proposal.before
+
+    def remove_ai_step(self, proposal_id: str, index: int) -> Proposal:
+        with self.lock:
+            proposal = self._proposal(proposal_id)
+            self._ai_index(proposal, index)
+            del proposal.steps[index]
+            self._ai_check(proposal, changed=True)
+            return proposal
+
+    def change_ai_setting(self, proposal_id: str, index: int, param: str, value: str) -> Proposal:
+        """Set one setting (e.g. the column) of a suggested step."""
+        with self.lock:
+            proposal = self._proposal(proposal_id)
+            item = self._ai_index(proposal, index)
+            if item.step is None:
+                raise AiFailed("This step can't be changed. Remove it.")
+            spec = get_operation(item.step["operation"])
+            found = [p for p in spec.params if p.name == param and p.kind is ParamKind.COLUMN]
+            if not found:
+                logger.info("AI step change refused: %r is not a column setting", param)
+                raise AiFailed("That setting can't be changed here. Use Edit.")
+            tables = self._ai_check(proposal)[index]
+            table = str(item.step.get("inputs", {}).get(found[0].from_role) or "")
+            if value and value not in [str(column) for column in columns_of(tables, table)]:
+                logger.info("AI step change refused: no column %r in %r", value, table)
+                raise AiFailed(f"Table “{table}” has no column “{value}”. Pick one from the list.")
+            item.step["params"][param] = value
+            recheck_settings(item)
+            self._ai_check(proposal, changed=True)
+            return proposal
+
+    def replace_ai_step(self, proposal_id: str, index: int, step) -> Proposal:
+        """Put the edited step (from the step form) in place of a suggested one."""
+        with self.lock:
+            proposal = self._proposal(proposal_id)
+            explain = self._ai_index(proposal, index).explain
+            proposal.steps[index] = ProposedStep(step=step, explain=explain)
+            self._ai_check(proposal, changed=True)
+            return proposal
+
+    def accept_ai(self, proposal_id: str) -> list[StepOutcome]:
+        """Add every suggested step, in order: all of them, or (on a problem) none.
+        Raises AiFailed, or StepRefused naming the step."""
+        with self.lock:
+            proposal = self._proposal(proposal_id)
+            self._ai_check(proposal)  # each step checked, in order, on the tables of now
+            if not proposal.steps:
+                raise AiFailed("No steps left to add. Ask the AI for something else.")
+            if not proposal.ready:
+                raise AiFailed("Fix or remove the steps marked in red first.")
+            self._refuse_if_failed()
+            first = len(self.steps)
+            try:  # one run for all of them; nothing is kept unless every step runs
+                outcomes = self._commit(self.steps + [item.step for item in proposal.steps])
+            except StepRefused as error:
+                if error.index is not None and error.index >= first:
+                    number = error.index - first + 1
+                    raise StepRefused(f"Suggested step {number}: {error}", error.index) from error
+                raise
+            self.ai_proposal = None
+            return outcomes[first:]
+
+    def discard_ai(self) -> Proposal | None:
+        """Drop the suggestion; returns it (its request fills the box again)."""
+        with self.lock:
+            proposal, self.ai_proposal = self.ai_proposal, None
+            return proposal
+
+    def _proposal(self, proposal_id: str) -> Proposal:
+        if self.ai_proposal is None or self.ai_proposal.proposal_id != proposal_id:
+            logger.info("AI suggestion refused: replaced or gone")
+            raise AiFailed(AI_GONE_MESSAGE)
+        return self.ai_proposal
+
+    @staticmethod
+    def _ai_index(proposal: Proposal, index: int) -> ProposedStep:
+        if not 0 <= index < len(proposal.steps):
+            raise AiFailed("That step is no longer in the list.")
+        return proposal.steps[index]
 
     # ---------- tables ----------
 
@@ -473,15 +738,18 @@ class TransformStore(DataStore):
     def add_step(self, step: TransformStep) -> StepOutcome:
         """Check and run a new last step. Kept only if it runs; else StepRefused."""
         with self.lock:
-            failed = self.failed
-            if failed is not None:  # e.g. a recipe step that can't run on these tables
-                message = (
-                    f"Step {failed.index + 1} can't run ({failed.message}). "
-                    "Undo the steps from there, or upload the missing table, then add new steps."
-                )
-                logger.info("Step refused, an earlier step fails: %s", failed.message)
-                raise StepRefused(message)
+            self._refuse_if_failed()
             return self._try_steps(append_step(self.steps, step), base=self.result, step=step)
+
+    def _refuse_if_failed(self) -> None:
+        failed = self.failed
+        if failed is not None:  # e.g. a recipe step that can't run on these tables
+            message = (
+                f"Step {failed.index + 1} can't run ({failed.message}). "
+                "Undo the steps from there, or upload the missing table, then add new steps."
+            )
+            logger.info("Step refused, an earlier step fails: %s", failed.message)
+            raise StepRefused(message)
 
     def replace_last(
         self, step: TransformStep, before_last: dict[str, NamedFrame] | None = None
@@ -537,12 +805,17 @@ class TransformStore(DataStore):
         except TransformError as error:
             logger.info("Step refused: %s", error)
             raise StepRefused(str(error)) from error
+        return self._commit(steps)[-1]
+
+    def _commit(self, steps: list[TransformStep]) -> list[StepOutcome]:
+        """Run `steps` and keep them if every one runs and the tables fit in memory; else
+        StepRefused (with the failed step's index) and nothing changes."""
         result, outcomes = apply_steps_with_report(self.uploads, steps)
         last = outcomes[-1] if outcomes else None
         if last is None or not last.ok or len(outcomes) < len(steps):
             message = last.message if last else "The step could not run."
             logger.info("Step failed on the data: %s", message)
-            raise StepRefused(message)
+            raise StepRefused(message, last.index if last else None)
         needed = self._frames_bytes(result)
         if needed > self.memory_limit_bytes:
             logger.warning(
@@ -557,7 +830,7 @@ class TransformStore(DataStore):
             )
         self.steps, self.result, self.outcomes = steps, result, outcomes
         self.refresh_memory()
-        return last
+        return outcomes
 
     def _run(self) -> None:
         self.result, self.outcomes = apply_steps_with_report(self.uploads, self.steps)
@@ -568,6 +841,20 @@ class TransformStore(DataStore):
         user."""
         super().refresh_memory()
         self.memory_used_bytes += self._frames_bytes(self.result)
+        proposal = getattr(self, "ai_proposal", None)
+        if proposal is not None and proposal.checked_on is not self.result:
+            proposal.before, proposal.checked_on = [], None  # old tables: let them go
+        if proposal is not None and proposal.before:  # the dry run's tables (each counted once)
+            counted = {id(t.frame) for t in [*self.uploads.values(), *self.result.values()]}
+            extra = {
+                id(t.frame): t.frame
+                for tables in proposal.before
+                for t in tables.values()
+                if id(t.frame) not in counted
+            }
+            self.memory_used_bytes += sum(
+                int(frame.memory_usage(deep=True).sum()) for frame in extra.values()
+            )
         pending = getattr(self, "_pending", None)
         if pending is not None and pending.sqlite_bytes:
             self.memory_used_bytes += len(pending.sqlite_bytes)
@@ -585,6 +872,8 @@ class TransformStore(DataStore):
             self.uploads, self.result, self.steps, self.outcomes = {}, {}, [], []
             self._pending = self._pending_files = self._staged = None
             self.recipe_tables = []
+            self.ai_settings = self._ai_candidate = self.ai_proposal = None
+            self.ai_chat, self.ai_ask_options = [], {}
         super().close()  # closes DuckDB, staged tables and all
 
 

@@ -1,19 +1,28 @@
 {% load transform_data %}
-{% url 'transform_data:step_form' as redraw_url %}
-<form id="step-form" hx-post="{% url 'transform_data:step_save' %}" hx-target="#step-dialog-body" class="space-y-4" x-data="{ saving: false }" @htmx:before-request="if ($event.detail.elt === $el) saving = true" @htmx:after-request="saving = false">
+{% comment %} ui = where it posts: the step dialog, or the AI dialog (editing a suggested step). {% endcomment %}
+{% if ui.ai %}{% url 'transform_data:ai_dialog' as back_url %}{% endif %}
+<form id="{{ ui.form_id }}" hx-post="{{ ui.save_url }}" hx-target="{{ ui.target }}" class="space-y-4" x-data="{ saving: false }" @htmx:before-request="if ($event.detail.elt === $el) saving = true" @htmx:after-request="saving = false">
   {% csrf_token %}
   <input type="hidden" name="operation" value="{{ form.spec.operation }}">
-  {% if form.editing %}<input type="hidden" name="edit" value="1">{% endif %}
+  {% if ui.ai %}
+  <input type="hidden" name="proposal_id" value="{{ ui.proposal_id }}">
+  <input type="hidden" name="index" value="{{ ui.index }}">
+  <input type="hidden" name="ai_index" value="{{ ui.index }}">
+  {% elif form.editing %}<input type="hidden" name="edit" value="1">{% endif %}
 
   <div class="flex items-start justify-between gap-2">
     <div>
       {% if not form.editing %}
-      <button type="button" class="link link-hover text-sm text-base-content/60" hx-get="{% url 'transform_data:step_picker' %}" hx-target="#step-dialog-body" title="Pick a different kind of step">← All steps</button>
+      <button type="button" class="link link-hover text-sm text-base-content/60" hx-get="{% url 'transform_data:step_picker' %}" hx-target="{{ ui.target }}" title="Pick a different kind of step">← All steps</button>
       {% endif %}
-      <h3 class="text-lg font-semibold">{% if form.editing %}Edit: {% endif %}{{ form.spec.label }}</h3>
+      <h3 class="text-lg font-semibold">{% if ui.ai %}Edit suggested step {{ ui.number }}: {% elif form.editing %}Edit: {% endif %}{{ form.spec.label }}</h3>
       <p class="text-sm text-base-content/70">{{ form.spec.summary }}</p>
     </div>
+    {% if ui.ai %}
+    <button type="button" class="btn btn-ghost btn-sm" hx-get="{{ back_url }}" hx-target="#ai-dialog-body" title="Back to the suggested steps, without this change" aria-label="Back">✕</button>
+    {% else %}
     <button type="button" class="btn btn-ghost btn-sm" onclick="step_dialog.close()" aria-label="Close">✕</button>
+    {% endif %}
   </div>
 
   {% if error %}<div role="alert" class="alert alert-soft alert-error"><span>{{ error }}</span></div>{% endif %}
@@ -24,7 +33,7 @@
   <fieldset class="fieldset">
     <legend class="fieldset-legend">{{ role.label }}</legend>
     {% if role.multi %}
-      <div class="grid gap-1 sm:grid-cols-2" hx-post="{{ redraw_url }}" hx-trigger="change" hx-target="#step-dialog-body" hx-include="#step-form">
+      <div class="grid gap-1 sm:grid-cols-2" hx-post="{{ ui.redraw_url }}" hx-trigger="change" hx-target="{{ ui.target }}" hx-include="#{{ ui.form_id }}">
         {% for name in form.table_names %}
         <label class="label cursor-pointer justify-start gap-2 text-base-content">
           <input type="checkbox" class="checkbox checkbox-sm" name="in_{{ role.name }}" value="{{ name }}" {% if role.selected|has:name %}checked{% endif %}> {{ name }}
@@ -33,7 +42,7 @@
       </div>
     {% else %}
       <select name="in_{{ role.name }}" class="select w-full" title="{{ role.help }}"
-              hx-post="{{ redraw_url }}" hx-trigger="change" hx-target="#step-dialog-body" hx-include="#step-form">
+              hx-post="{{ ui.redraw_url }}" hx-trigger="change" hx-target="{{ ui.target }}" hx-include="#{{ ui.form_id }}">
         {% for name in form.table_names %}<option value="{{ name }}" {% if role.selected|has:name %}selected{% endif %}>{{ name }}</option>{% endfor %}
       </select>
     {% endif %}
@@ -51,7 +60,7 @@
 
     {% elif field.kind == "column" or field.kind == "choice" %}
       <select name="{{ field.input_name }}" class="select w-full" title="{{ field.spec.help }}"
-        {% if field.refresh %}hx-post="{{ redraw_url }}" hx-trigger="change" hx-target="#step-dialog-body" hx-include="#step-form"{% endif %}>
+        {% if field.refresh %}hx-post="{{ ui.redraw_url }}" hx-trigger="change" hx-target="{{ ui.target }}" hx-include="#{{ ui.form_id }}"{% endif %}>
         {% if field.kind == "column" %}<option value="" {% if not field.selected %}selected{% endif %}>{% if field.spec.required %}— choose a column —{% else %}— none —{% endif %}</option>{% endif %}
         {% for option in field.options %}<option value="{{ option }}" {% if field.selected|has:option %}selected{% endif %}>{{ option }}</option>{% endfor %}
       </select>
@@ -103,7 +112,7 @@
     {% elif field.kind == "boolean" %}
       <label class="label cursor-pointer justify-start gap-2 text-base-content" title="{{ field.spec.help }}">
         <input type="checkbox" class="toggle toggle-sm toggle-primary" name="{{ field.input_name }}" {% if field.value %}checked{% endif %}
-          {% if field.refresh %}hx-post="{{ redraw_url }}" hx-trigger="change" hx-target="#step-dialog-body" hx-include="#step-form"{% endif %}>
+          {% if field.refresh %}hx-post="{{ ui.redraw_url }}" hx-trigger="change" hx-target="{{ ui.target }}" hx-include="#{{ ui.form_id }}"{% endif %}>
         Yes
       </label>
 
@@ -117,8 +126,8 @@
     {% elif field.kind == "expression" %}
       <div x-data="{ insert(text) { const box = $refs.box; const at = box.selectionStart ?? box.value.length; box.value = box.value.slice(0, at) + text + box.value.slice(box.selectionEnd ?? at); box.focus(); box.selectionStart = box.selectionEnd = at + text.length; box.dispatchEvent(new Event('input', { bubbles: true })); } }" class="space-y-2">
         <textarea x-ref="box" name="{{ field.input_name }}" rows="3" class="textarea w-full font-mono text-sm" placeholder="{{ field.spec.placeholder }}" title="{{ field.spec.help }}"
-          hx-post="{% url 'transform_data:formula_check' %}" hx-trigger="input changed delay:400ms, load" hx-target="#formula-check" hx-include="#step-form" hx-swap="innerHTML">{{ field.value|default_if_none:'' }}</textarea>
-        <div id="formula-check" aria-live="polite"></div>
+          hx-post="{% url 'transform_data:formula_check' %}" hx-trigger="input changed delay:400ms, load" hx-target="#{{ ui.check_id }}" hx-include="#{{ ui.form_id }}" hx-swap="innerHTML">{{ field.value|default_if_none:'' }}</textarea>
+        <div id="{{ ui.check_id }}" aria-live="polite"></div>
         <div>
           <p class="mb-1 text-xs text-base-content/60">Click to add a column:</p>
           <div class="flex flex-wrap gap-1">
@@ -162,10 +171,14 @@
   </div>
 
   <div class="modal-action mt-2">
+    {% if ui.ai %}
+    <button type="button" class="btn btn-ghost" hx-get="{{ back_url }}" hx-target="#ai-dialog-body" title="Back to the suggested steps, without this change">Cancel</button>
+    {% else %}
     <button type="button" class="btn btn-ghost" onclick="step_dialog.close()">Cancel</button>
-    <button class="btn btn-primary" :disabled="saving" title="Run this step and see the result">
+    {% endif %}
+    <button class="btn btn-primary" :disabled="saving" title="{% if ui.ai %}Keep this change in the suggestion (nothing is added until you accept){% else %}Run this step and see the result{% endif %}">
       <span class="loading loading-spinner loading-sm" x-show="saving" x-cloak></span>
-      {% if form.editing %}Save changes{% else %}Add step{% endif %}
+      {% if ui.ai %}Use this{% elif form.editing %}Save changes{% else %}Add step{% endif %}
     </button>
   </div>
 </form>

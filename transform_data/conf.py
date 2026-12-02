@@ -43,6 +43,16 @@ DEFAULTS = {
     "API_ALLOWED_HOSTS": (),
     "API_TIMEOUT": 30,  # seconds
     "API_MAX_MB": 20,
+    # Transform with AI: the user types their own key (kept in memory only, never saved).
+    # Drop a provider to hide it; () hides the "Transform with AI" button. OpenAI-compatible
+    # also covers local servers (Ollama, LM Studio) and company URLs: addresses are not
+    # blocked, so a user can point it at any host the server can reach.
+    "AI_PROVIDERS": ("claude", "gemini", "openai"),
+    "AI_TIMEOUT": 60,  # seconds to wait for the AI
+    # Rows of each table sent with a request when "Send sample rows" is ticked (helps the
+    # AI see what a column holds). 0 never sends rows.
+    "AI_SAMPLE_ROWS": 5,
+    "AI_CHAT_MESSAGES": 10,  # messages of the chat with the AI kept and sent back
 }
 
 
