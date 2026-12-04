@@ -135,7 +135,8 @@ def get_frame(workspace: dict[str, NamedFrame], name: str) -> NamedFrame:
         if name_key(existing) == wanted:
             return held
     available = ", ".join(frame_names(workspace)) or "none"
-    logger.error("Step asked for table '%s', which isn't in the workspace.", name)
+    # Info, not error: normal while a recipe waits for its input tables to be added.
+    logger.info("Step asked for table '%s', which isn't in the workspace.", name)
     raise FrameNotFoundError(f"There's no table called '{name}'. Tables available: {available}.")
 
 
