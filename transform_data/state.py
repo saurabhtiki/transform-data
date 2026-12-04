@@ -187,13 +187,19 @@ class AiCandidate:
 @dataclass
 class HostLink:
     """Set when a host app (e.g. FinData) opened this page with its tables and recipe.
-    The page then shows "Use this table in <name>" and hides adding / removing tables."""
+    The page then shows "Use this table in <name>" and hides adding / removing tables.
+    A host that opens it with no tables (`add_data`) lets the user add files, databases and
+    APIs here; with `several` the user ticks one or more tables to send back."""
 
     name: str  # "FinData"
     context: dict  # handed back to the host's RETURN_HOOK as it was given
     cancel_url: str
     recipe_name: str = ""
     output: str = ""  # the table picked last time, pre-selected
+    several: bool = False  # send back the ticked tables ({name: table}), not one table
+    outputs: list[str] = field(default_factory=list)  # pre-ticked when `several`
+    return_hook: str = ""  # dotted path; "" = TRANSFORM_DATA["RETURN_HOOK"]
+    add_data: bool = False  # opened with no tables: the user adds their own here
 
 
 class StepRefused(Exception):
@@ -730,16 +736,22 @@ class TransformStore(DataStore):
         return names
 
     def start_for_host(
-        self, tables: dict, steps: list[TransformStep], host: HostLink
+        self,
+        tables: dict,
+        steps: list[TransformStep],
+        host: HostLink,
+        recipe_tables: list[PipelineTable] | None = None,
     ) -> list[StepOutcome]:
         """Replace everything with the host's tables (label → pandas table) and steps.
-        Steps that can't run are kept; `failed` says which one stopped."""
+        Steps that can't run are kept; `failed` says which one stopped. `recipe_tables`: the
+        recipe's input tables, listed on the page until the user has added them all."""
         with self.lock:
             self.uploads = {
                 label: NamedFrame(name=label, frame=frame, origin="upload", source_label=label)
                 for label, frame in tables.items()
             }
-            self.steps, self.recipe_tables, self.host = list(steps), [], host
+            self.steps, self.host = list(steps), host
+            self.recipe_tables = list(recipe_tables or [])
             self._run()
             return self.outcomes
 

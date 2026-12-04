@@ -171,3 +171,89 @@ def test_cancel_goes_back_and_clears(client):
 def test_return_without_a_host_is_refused(client):
     response = client.post("/transform/host/return/", {"output": "x"}, follow=True)
     assert "not opened from another app" in response.content.decode()
+
+
+# ---------- a host that lets the user add data and send several tables (e.g. My Insights) ----------
+
+MANY = []
+
+
+def take_tables(request, recipe, tables, context):
+    MANY.append((recipe, tables, context))
+    return "/insights/"
+
+
+def open_empty(client, recipe=None):
+    session = client.session
+    request = RequestFactory().get("/")
+    request.session = session
+    url = open_for_host(
+        request,
+        {},
+        recipe,
+        host_name="My Insights",
+        context={"replacing": [3]},
+        cancel_url="/insights/",
+        several=True,
+        return_hook="tests.test_host.take_tables",
+    )
+    session.save()
+    return url
+
+
+def test_an_empty_open_keeps_adding_data(client):
+    from tests.conftest import CUSTOMERS as CUSTOMERS_CSV
+    from tests.conftest import SALES as SALES_CSV
+    from tests.conftest import csv_file
+
+    open_empty(client)
+    page = client.get("/transform/").content.decode()
+    assert "Opened from My Insights" in page and "Start by adding your data" in page
+    client.post(
+        "/transform/upload/",
+        {"files": [csv_file("sales.csv", SALES_CSV), csv_file("customers.csv", CUSTOMERS_CSV)]},
+    )
+    page = client.get("/transform/").content.decode()
+    assert "Add more data" in page  # still allowed: the host gave no tables
+    assert 'type="checkbox" name="output"' in page and "Send to My Insights" in page
+    assert store_of(client).host.name == "My Insights"
+
+
+def test_several_ticked_tables_reach_the_per_open_hook(client):
+    MANY.clear()
+    open_empty(client)
+    store = store_of(client)
+    store.start_for_host({"Sales": SALES, "Customers": CUSTOMERS}, [], store.host)
+    response = client.post("/transform/host/return/", {"output": ["Sales", "Customers", "Sales"]})
+    assert response.status_code == 302 and response.url == "/insights/"
+    recipe, tables, context = MANY[0]
+    assert list(tables) == ["Sales", "Customers"]  # a repeated tick counts once
+    assert list(tables["Customers"]["Name"]) == ["Asha", "Ravi"]
+    assert recipe["outputs"] == ["Sales", "Customers"]
+    assert context == {"replacing": [3]}
+    assert store_of(client) is None
+
+
+def test_nothing_ticked_is_refused(client):
+    MANY.clear()
+    open_empty(client)
+    store = store_of(client)
+    store.start_for_host({"Sales": SALES}, [], store.host)
+    response = client.post("/transform/host/return/", {}, follow=True)
+    assert "Tick at least one table to send." in response.content.decode()
+    assert not MANY and store_of(client) is not None
+
+
+def test_an_empty_open_with_a_recipe_lists_its_tables_and_pre_ticks_its_outputs(client):
+    open_empty(client, recipe=RECIPE)
+    page = client.get("/transform/").content.decode()
+    assert "This recipe needs these tables" in page
+    assert "Sales" in page and "Customers" in page
+    store = store_of(client)
+    assert store.host.outputs == ["Sales with names"] and store.steps
+    store.start_for_host(
+        {"Sales": SALES, "Customers": CUSTOMERS}, store.steps, store.host, store.recipe_tables
+    )
+    page = client.get("/transform/").content.decode()
+    assert 'value="Sales with names" class="checkbox checkbox-sm checkbox-primary" checked' in page
+    assert 'value="Sales" class="checkbox checkbox-sm checkbox-primary" checked' not in page

@@ -40,25 +40,45 @@
   </div>
   {% endif %}
 
-  {% if host and tables %}
-  {# ---------- opened from a host app: send one table back ---------- #}
+  {% if host %}
+  {# ---------- opened from a host app: send the table(s) back ---------- #}
   <section class="card border border-primary/40 bg-primary/5">
-    <form method="post" class="card-body flex-col gap-3 p-4 sm:flex-row sm:items-end">
+    <form method="post" class="card-body flex-col gap-3 p-4 {% if not host.several %}sm:flex-row sm:items-end{% endif %}">
       {% csrf_token %}
       <div class="min-w-0 flex-1">
         <h2 class="font-semibold">Opened from {{ host.name }}</h2>
+        {% if not tables %}
+        <p class="text-sm text-base-content/70">Add your data below (files{% if "sql" in sources %}, a database{% endif %}{% if "api" in sources %}, a web API{% endif %}), clean it with steps, then send the finished tables to {{ host.name }}.</p>
+        {% elif host.several %}
+        <p class="text-sm text-base-content/70">Tick the tables {{ host.name }} should load. Each becomes its own dataset there. Unticked tables are helpers: used by the steps, not sent. Your steps are kept with them.</p>
+        {% else %}
         <p class="text-sm text-base-content/70">Clean the tables with steps. Then pick the <b>one</b> table {{ host.name }} should load. The other tables are helpers: used by the steps, not loaded. Your steps are saved as the recipe for next time.</p>
+        {% endif %}
       </div>
+      {% if tables and host.several %}
+      <fieldset class="flex flex-wrap gap-2" aria-label="Tables to send">
+        {% for table in tables %}
+        <label class="label cursor-pointer gap-2 rounded-field border border-base-300 bg-base-100 px-3 py-1.5 text-sm text-base-content" title="Send “{{ table.name }}” to {{ host.name }} as a dataset">
+          <input type="checkbox" name="output" value="{{ table.name }}" class="checkbox checkbox-sm checkbox-primary" {% if host.outputs %}{% if table.name in host.outputs %}checked{% endif %}{% elif table.name in download_names %}checked{% endif %}>
+          {{ table.name }} <span class="text-xs text-base-content/60">{{ table.frame|length|intcomma }} rows</span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      {% elif tables %}
       <label class="fieldset min-w-56 py-0">
         <span class="fieldset-legend pt-0">Table to load</span>
         <select name="output" class="select select-sm w-full" title="The table {{ host.name }} loads. Usually the last step's answer.">
           {% for table in tables %}<option value="{{ table.name }}" {% if table.name == host.output or not host.output and table.name == current.name %}selected{% endif %}>{{ table.name }} ({{ table.frame|length|intcomma }} rows)</option>{% endfor %}
         </select>
       </label>
-      <div class="flex gap-2">
-        <button class="btn btn-ghost btn-sm" formaction="{% url 'transform_data:host_cancel' %}" formnovalidate onclick="return confirm('Leave without sending a table? Your steps here are not saved.')" title="Go back to {{ host.name }} without changing anything">Cancel</button>
-        {% if store.failed %}
-        <span class="tooltip tooltip-left" data-tip="Step {{ store.failed.index|add:1 }} stops. Fix or undo it first."><button type="button" class="btn btn-primary btn-sm" disabled>Use this table in {{ host.name }}</button></span>
+      {% endif %}
+      <div class="flex flex-wrap gap-2 {% if host.several %}justify-end{% endif %}">
+        <button class="btn btn-ghost btn-sm" formaction="{% url 'transform_data:host_cancel' %}" formnovalidate onclick="return confirm('Leave without sending anything? Your tables and steps here are not kept.')" title="Go back to {{ host.name }} without changing anything">Cancel</button>
+        {% if not tables %}
+        {% elif store.failed %}
+        <span class="tooltip tooltip-left" data-tip="Step {{ store.failed.index|add:1 }} stops. Fix or undo it first."><button type="button" class="btn btn-primary btn-sm" disabled>{% if host.several %}Send to {{ host.name }}{% else %}Use this table in {{ host.name }}{% endif %}</button></span>
+        {% elif host.several %}
+        <button class="btn btn-primary btn-sm" formaction="{% url 'transform_data:host_return' %}" title="Send the ticked tables to {{ host.name }}, with these steps">Send to {{ host.name }}</button>
         {% else %}
         <button class="btn btn-primary btn-sm" formaction="{% url 'transform_data:host_return' %}" title="Send the picked table to {{ host.name }} and save these steps as its recipe">Use this table in {{ host.name }}</button>
         {% endif %}
@@ -66,22 +86,6 @@
     </form>
   </section>
   {% endif %}
-
-  {% if not tables %}
-  {# ---------- first visit: one big, friendly upload box ---------- #}
-  <div class="card border border-base-300 bg-base-100">
-    <div class="card-body items-center py-12 text-center">
-      <h2 class="card-title text-xl">Start by adding your data</h2>
-      <p class="max-w-xl text-base-content/70">{% if "file" in sources %}Upload CSV, Excel (.xlsx) or JSON files. {% endif %}{% if "sql" in sources %}Read tables from a database. {% endif %}{% if "api" in sources %}Fetch JSON from a web API. {% endif %}Each Excel sheet or database table becomes its own table.</p>
-      {% include "transform_data/partials/add_data.html" with big=True %}
-      <ul class="mt-6 grid max-w-3xl gap-3 text-left text-sm text-base-content/70 sm:grid-cols-3">
-        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Clean</b><br>Remove blanks and duplicates, fix types, trim spaces.</li>
-        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Calculate</b><br>New columns with formulas like <code>[Sales] - [Cost]</code>.</li>
-        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Combine & summarise</b><br>Join tables, group and total, pivot.</li>
-      </ul>
-    </div>
-  </div>
-  {% else %}
 
   {% if recipe_needs %}
   {# ---------- a loaded recipe still waits for some tables ---------- #}
@@ -115,6 +119,23 @@
   </section>
   {% endif %}
 
+  {% if not tables %}
+  {# ---------- first visit: one big, friendly upload box ---------- #}
+  <div class="card border border-base-300 bg-base-100">
+    <div class="card-body items-center py-12 text-center">
+      <h2 class="card-title text-xl">Start by adding your data</h2>
+      <p class="max-w-xl text-base-content/70">{% if "file" in sources %}Upload CSV, Excel (.xlsx) or JSON files. {% endif %}{% if "sql" in sources %}Read tables from a database. {% endif %}{% if "api" in sources %}Fetch JSON from a web API. {% endif %}Each Excel sheet or database table becomes its own table.</p>
+      {% include "transform_data/partials/add_data.html" with big=True %}
+      <ul class="mt-6 grid max-w-3xl gap-3 text-left text-sm text-base-content/70 sm:grid-cols-3">
+        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Clean</b><br>Remove blanks and duplicates, fix types, trim spaces.</li>
+        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Calculate</b><br>New columns with formulas like <code>[Sales] - [Cost]</code>.</li>
+        <li class="rounded-box bg-base-200 p-3"><b class="text-base-content">Combine & summarise</b><br>Join tables, group and total, pivot.</li>
+      </ul>
+    </div>
+  </div>
+  {% else %}
+
+
   <div class="grid gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]">
     <aside class="space-y-5">
       {# ---------- 1 · tables ---------- #}
@@ -134,7 +155,7 @@
                 hx-target="#profile-dialog-body" hx-on::after-request="profile_dialog.showModal()">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4" aria-hidden="true"><path d="M15.5 2A1.5 1.5 0 0 0 14 3.5v13a1.5 1.5 0 0 0 1.5 1.5h1a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 16.5 2h-1ZM9.5 6A1.5 1.5 0 0 0 8 7.5v9A1.5 1.5 0 0 0 9.5 18h1a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 10.5 6h-1ZM3.5 10A1.5 1.5 0 0 0 2 11.5v5A1.5 1.5 0 0 0 3.5 18h1A1.5 1.5 0 0 0 6 16.5v-5A1.5 1.5 0 0 0 4.5 10h-1Z"/></svg>
               </button>
-              {% if table.origin == "upload" and not host %}
+              {% if table.origin == "upload" and not host or table.origin == "upload" and host.add_data %}
               <form method="post" action="{% url 'transform_data:remove_table' %}" onsubmit="return confirm('Remove the table “{{ table.name|escapejs }}”?')">
                 {% csrf_token %}<input type="hidden" name="name" value="{{ table.name }}">
                 <button class="btn btn-ghost btn-xs" title="Remove this table you added" aria-label="Remove {{ table.name }}">✕</button>
@@ -144,7 +165,7 @@
             {% endfor %}
           </ul>
           <p class="text-xs text-base-content/60">📄 file{% if "sql" in sources %} · 🗄️ database{% endif %}{% if "api" in sources %} · 🌐 web API{% endif %} · ✨ made by a step · rows × columns</p>
-          {% if host %}
+          {% if host and not host.add_data %}
           <p class="text-xs text-base-content/60">To add or change an input table, go back to {{ host.name }} (Cancel) and change its inputs there.</p>
           {% else %}
           <details class="collapse collapse-arrow rounded-field border border-base-300">

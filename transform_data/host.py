@@ -20,6 +20,17 @@ then calls the host's hook (settings.TRANSFORM_DATA["RETURN_HOOK"]):
 
 `recipe["outputs"]` is always that one table. Raise HostRefused("plain message") to keep
 the user on the page with that message.
+
+Several tables, added by the user here (e.g. My Insights):
+
+    url = open_for_host(request, {}, None, host_name="My Insights", context={},
+                        cancel_url="/insights/", several=True,
+                        return_hook="my_insights.transform_link.take_tables")
+
+With no tables the page keeps "Add data" (files, databases, web APIs). The user ticks the
+tables to send, and the hook gets them all: hook(request, recipe, {name: table}, context),
+with `recipe["outputs"]` = the ticked names. `return_hook` (a dotted path) is used for this
+open only, so two hosts on one site each get their own; without it RETURN_HOOK is used.
 """
 
 import logging
@@ -46,6 +57,8 @@ def open_for_host(
     host_name: str,
     context: dict,
     cancel_url: str,
+    several: bool = False,
+    return_hook: str = "",
 ) -> str:
     """Load the host's tables (and recipe) into a fresh store; returns the page's URL.
 
@@ -61,8 +74,17 @@ def open_for_host(
         cancel_url=cancel_url,
         recipe_name=pipeline.name if pipeline else "",
         output=pipeline.outputs[0] if pipeline and len(pipeline.outputs) == 1 else "",
+        several=several,
+        outputs=list(pipeline.outputs) if pipeline and several else [],
+        return_hook=return_hook,
+        add_data=not tables,
     )
-    store.start_for_host(tables, pipeline.steps if pipeline else [], link)
+    store.start_for_host(
+        tables,
+        pipeline.steps if pipeline else [],
+        link,
+        recipe_tables=pipeline.tables if pipeline and not tables else None,
+    )
     logger.info("Opened for %s with %s table(s)", host_name, len(tables))
     output = link.output if link.output and store.table(link.output) else ""
     url = reverse("transform_data:home")

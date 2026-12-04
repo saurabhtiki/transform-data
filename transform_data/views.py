@@ -1392,20 +1392,26 @@ def _apply_recipe(request, store: TransformStore, text: str):
 
 @require_POST
 def host_return(request):
-    """Hand the picked table and the recipe to the host's RETURN_HOOK, then go where it says."""
+    """Hand the picked table(s) and the recipe to the host's hook, then go where it says."""
     store = _store(request)
     host = store.host if store else None
-    hook = conf.get("RETURN_HOOK")
+    hook = (host.return_hook if host else "") or conf.get("RETURN_HOOK")
     if host is None or not hook:
         logger.info("Host return refused: no host link (or no RETURN_HOOK)")
         messages.error(request, "This page was not opened from another app (or it timed out).")
         return _home()
-    name = request.POST.get("output", "")
-    table = store.table(name)
-    if table is None:
-        logger.info("Host return refused: no table %r", name)
-        messages.error(request, "Pick the table to use.")
+    names = [name for name in dict.fromkeys(request.POST.getlist("output")) if name]
+    if not host.several:
+        names = names[:1]
+    picked = [store.table(name) for name in names]
+    if not picked or any(table is None for table in picked):
+        logger.info("Host return refused: tables %r", names)
+        messages.error(
+            request,
+            "Tick at least one table to send." if host.several else "Pick the table to use.",
+        )
         return _home()
+    first = picked[0].name
     failed = store.failed
     if failed is not None:
         logger.info("Host return refused: step %s fails", failed.index + 1)
@@ -1413,19 +1419,20 @@ def host_return(request):
             request,
             f"Step {failed.index + 1} stops ({failed.message}). Fix or undo it first.",
         )
-        return _home(table.name)
-    recipe = downloads.recipe_dict(store, host.recipe_name, outputs=[table.name])
+        return _home(first)
+    recipe = downloads.recipe_dict(store, host.recipe_name, outputs=[t.name for t in picked])
+    sent = {t.name: t.frame.copy() for t in picked} if host.several else picked[0].frame.copy()
     try:
-        url = import_string(hook)(request, recipe, table.frame.copy(), dict(host.context))
+        url = import_string(hook)(request, recipe, sent, dict(host.context))
     except HostRefused as error:
         logger.info("Host refused the table: %s", error)
         messages.error(request, str(error))
-        return _home(table.name)
+        return _home(first)
     except Exception as error:  # the host's own code
-        logger.exception("RETURN_HOOK failed")
+        logger.exception("Host return hook failed")
         messages.error(request, f"The table could not be sent to {host.name} ({error}).")
-        return _home(table.name)
-    registry.clear(request)  # done: the host has the table and the recipe
+        return _home(first)
+    registry.clear(request)  # done: the host has the table(s) and the recipe
     return redirect(url)
 
 
