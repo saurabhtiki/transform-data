@@ -34,6 +34,21 @@ return redirect(open_for_host(request, tables, recipe, host_name="FinData",
 #   take_output(request, recipe, table, context) -> next URL  (raise host.HostRefused to refuse)
 ```
 
+A recipe also remembers **where each input came from**: a file's header row, the rows skipped at
+the bottom and the choice made for odd values (e.g. `N/A` → blank); a database's server and SQL;
+a web API's address and headers. A host can read next month's data the same way and run every step:
+```python
+from transform_data.inputs import read_inputs, InputFailed
+result = read_inputs(store, recipe, {"sales.xlsx": ("sales_dec.xlsx", data)})  # databases / APIs fetched again
+if not result.problems:                       # e.g. new odd values in a column
+    tables = run_recipe_tables(recipe, result.tables)   # {"sales_clean": df, "customers": df}
+```
+A moved header (a title line added above it) is found in the first 20 rows. `open_for_host(...,
+sources=result.sources, notice="…")` opens the page with what was read when something needs a person.
+
+Secrets: `TRANSFORM_DATA["RECIPE_KEEP_SECRETS"]` (default `False`) saves the database password and
+key-like headers / address parts **empty** in a downloaded or saved recipe. A host gets them kept and decides itself.
+
 ## Run the demo
 ```
 uv sync

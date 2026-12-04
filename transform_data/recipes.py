@@ -7,6 +7,10 @@ A host app (e.g. FinData) keeps the recipe and next month's tables, and calls:
 Inputs are matched by the recipe's **table names** (ignoring capitals and spaces), never by
 file name, so `may_salary.xlsx` replays a recipe made on `april_salary.xlsx`.
 The recipe must have exactly one output table; that table is returned.
+
+A recipe with several outputs (e.g. from My Insights) gives them all:
+
+    tables = run_recipe_tables(recipe, inputs)   # {"sales_clean": df, "customers": df}
 """
 
 import json
@@ -61,8 +65,22 @@ def run_recipe(recipe: dict, inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
     Raises RecipeFailed: a missing input, a step that stops ("Step 4 stopped: …", step=4),
     or an output the steps did not make.
     """
-    pipeline = read(recipe)
     wanted = output_name(recipe)
+    return _run(recipe, inputs, [wanted])[wanted]
+
+
+def run_recipe_tables(recipe: dict, inputs: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Every step on `inputs`; returns each of the recipe's outputs (name → table).
+    Raises RecipeFailed, as run_recipe does (also when the recipe has no outputs)."""
+    outputs = read(recipe).outputs
+    if not outputs:
+        logger.info("Recipe has no outputs")
+        raise RecipeFailed("The recipe has no output tables.")
+    return _run(recipe, inputs, outputs)
+
+
+def _run(recipe: dict, inputs: dict, wanted: list[str]) -> dict[str, pd.DataFrame]:
+    pipeline = read(recipe)
     given = {name_key(label): (label, frame) for label, frame in inputs.items()}
     missing = [table.name for table in pipeline.tables if name_key(table.name) not in given]
     if missing:
@@ -84,8 +102,11 @@ def run_recipe(recipe: dict, inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
         number = failed.index + 1
         logger.info("Recipe step %s stopped: %s", number, failed.message)
         raise RecipeFailed(f"Step {number} stopped: {failed.message}", number)
-    table = next((t for name, t in result.items() if name_key(name) == name_key(wanted)), None)
-    if table is None:
-        logger.info("Recipe output %r not made", wanted)
-        raise RecipeFailed(f"The steps didn't make the output table “{wanted}”.")
-    return table.frame.copy()
+    made = {}
+    for output in wanted:
+        table = next((t for name, t in result.items() if name_key(name) == name_key(output)), None)
+        if table is None:
+            logger.info("Recipe output %r not made", output)
+            raise RecipeFailed(f"The steps didn't make the output table “{output}”.")
+        made[output] = table.frame.copy()
+    return made

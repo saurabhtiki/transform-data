@@ -71,6 +71,7 @@ from .engine.pipeline import (
 from .engine.registry import get_operation
 from .engine.template import PipelineTable
 from .engine.workspace import NamedFrame, columns_of, name_key, suggest_frame_name
+from .inputs import api_source, database_source, file_source, keep_odd_columns, part_of
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ class StagedLoad:
     dates) with a few odd values, and the user decides about those first."""
 
     datasets: list[Dataset]
+    sources: dict[int, dict] = field(default_factory=dict)  # dataset id → how it was read
     made_at: float = field(default_factory=time.monotonic)
     staged_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
@@ -458,7 +460,11 @@ class TransformStore(DataStore):
         """Load a CSV / Excel / JSON file (one table per sheet or JSON list). Returns the new
         table names. Raises data_core.loading.UploadRejected with a plain message."""
         with self.lock:
-            return self._add_datasets(load_file(self, file_name, data), _file_label)
+            return self._add_datasets(
+                load_file(self, file_name, data),
+                _file_label,
+                source_of=lambda dataset: file_source(file_name, dataset),
+            )
 
     # ---------- files: check rows, load, fix odd values ----------
 
@@ -509,11 +515,12 @@ class TransformStore(DataStore):
                 raise UploadRejected(GONE_MESSAGE)
             self.forget_staged()
             loaded: list[Dataset] = []
+            sources: dict[int, dict] = {}
             try:
                 for number, file in enumerate(pending.files):
                     header_row, skip_bottom = _row_options(file, number, rows)
                     try:
-                        loaded += load_file(
+                        datasets = load_file(
                             self,
                             file.name,
                             file.data,
@@ -522,7 +529,16 @@ class TransformStore(DataStore):
                         )
                     except UploadRejected as error:
                         raise UploadRejected(f"{file.name}: {error}") from error
-                staged = StagedLoad(datasets=loaded)
+                    loaded += datasets
+                    for dataset in datasets:
+                        part = part_of(dataset)
+                        sources[dataset.dataset_id] = file_source(
+                            file.name,
+                            dataset,
+                            _for_part(header_row, part),
+                            _for_part(skip_bottom, part) or 0,
+                        )
+                staged = StagedLoad(datasets=loaded, sources=sources)
                 needs_fixes = bool(self._fixes_of(staged))
             except BaseException:
                 self._drop_datasets(loaded)  # the files stay, so the user can pick again
@@ -572,6 +588,10 @@ class TransformStore(DataStore):
                 raise UploadRejected(GONE_MESSAGE)
             for fix in self._fixes_of(staged):
                 choice = choices.get(fix.key, "blank")
+                source = staged.sources.get(fix.dataset.dataset_id)
+                if source is not None:  # remembered for the recipe: next month, the same choice
+                    kept = choice if choice in ("zero", "keep") else "blank"
+                    source["odd_values"][fix.column] = kept
                 if choice == "keep":
                     continue
                 try:
@@ -590,7 +610,12 @@ class TransformStore(DataStore):
     def _add_staged(self, staged: StagedLoad) -> list[tuple[str, list[str]]]:
         """Add every staged table: [(file name, its table names)], in file order."""
         try:
-            names = self._add_datasets(staged.datasets, _file_label, run=False)
+            names = self._add_datasets(
+                staged.datasets,
+                _file_label,
+                run=False,
+                source_of=lambda dataset: staged.sources.get(dataset.dataset_id),
+            )
         finally:
             self._run()
         by_file: dict[str, list[str]] = {}
@@ -614,7 +639,11 @@ class TransformStore(DataStore):
 
         reply = fetch_json(request, limits)
         with self.lock:
-            return self._add_datasets(load_file(self, file_name, reply, rows_at=rows_at), label_of)
+            return self._add_datasets(
+                load_file(self, file_name, reply, rows_at=rows_at),
+                label_of,
+                source_of=lambda dataset: api_source(request, rows_at, dataset),
+            )
 
     # ---------- databases: connect, pick tables, load ----------
 
@@ -685,20 +714,29 @@ class TransformStore(DataStore):
             query = check_select(query)
         if not chosen and not query:
             raise UploadRejected("Tick at least one table, or write a query.")
-        # (table name, what the label shows, the SELECT that reads it)
-        reads = [(table.name.rsplit(".", 1)[-1], table.name, table.select) for table in chosen]
+        # (table name, what the label shows, the SELECT that reads it, the table read)
+        reads = [
+            (table.name.rsplit(".", 1)[-1], table.name, table.select, table.name)
+            for table in chosen
+        ]
         if query:
-            reads.append(("query", "query", query))
+            reads.append(("query", "query", query, ""))
         if source.server is not None:  # the name may point somewhere else since Connect
             check_db_host(source.server.host, block_internal, limits.allowed_hosts)
         names: list[str] = []
         with self._reader(source, limits) as reader:
             try:
-                for name, shown, select in reads:
+                for name, shown, select, table_read in reads:
                     headers, rows = reader.rows(select)
                     label = f"sql: {source.label} - {shown}"
                     dataset = load_rows(self, name, label, headers, rows)
-                    names += self._add_datasets([dataset], lambda _d, lb=label: lb, run=False)
+                    read_how = database_source(source.server, source.label, select, table_read)
+                    names += self._add_datasets(
+                        [dataset],
+                        lambda _d, lb=label: lb,
+                        run=False,
+                        source_of=lambda _d, how=read_how: how,
+                    )
             except Exception:
                 for name in names:
                     self.uploads.pop(name, None)
@@ -714,8 +752,9 @@ class TransformStore(DataStore):
             return reading(source.server, limits)
         return _sqlite_reader(source.sqlite_bytes or b"", limits)
 
-    def _add_datasets(self, datasets, label_of, run: bool = True) -> list[str]:
-        """Turn data-core datasets into pandas tables. Call while holding `lock`."""
+    def _add_datasets(self, datasets, label_of, run: bool = True, source_of=None) -> list[str]:
+        """Turn data-core datasets into pandas tables. Call while holding `lock`.
+        `source_of(dataset)`: how it was read (see `inputs`), kept for the recipe."""
         names = []
         try:
             # Read every table before removing any: removing a JSON list also removes its
@@ -728,7 +767,11 @@ class TransformStore(DataStore):
             taken = [*self.uploads, *self.result]
             name = suggest_frame_name(dataset.name, taken)
             self.uploads[name] = NamedFrame(
-                name=name, frame=frame, origin="upload", source_label=label_of(dataset)
+                name=name,
+                frame=frame,
+                origin="upload",
+                source_label=label_of(dataset),
+                input_source=keep_odd_columns(source_of(dataset) if source_of else None, dataset),
             )
             names.append(name)
         if run:
@@ -741,13 +784,22 @@ class TransformStore(DataStore):
         steps: list[TransformStep],
         host: HostLink,
         recipe_tables: list[PipelineTable] | None = None,
+        sources: dict[str, dict] | None = None,
     ) -> list[StepOutcome]:
         """Replace everything with the host's tables (label → pandas table) and steps.
         Steps that can't run are kept; `failed` says which one stopped. `recipe_tables`: the
-        recipe's input tables, listed on the page until the user has added them all."""
+        recipe's input tables, listed on the page until the user has added them all.
+        `sources`: label → how the host read that table (kept in the recipe sent back)."""
+        sources = sources or {}
         with self.lock:
             self.uploads = {
-                label: NamedFrame(name=label, frame=frame, origin="upload", source_label=label)
+                label: NamedFrame(
+                    name=label,
+                    frame=frame,
+                    origin="upload",
+                    source_label=label,
+                    input_source=sources.get(label),
+                )
                 for label, frame in tables.items()
             }
             self.steps, self.host = list(steps), host
@@ -919,6 +971,11 @@ class TransformStore(DataStore):
 def _file_label(dataset: Dataset) -> str:
     """ "sales.xlsx - Jan": the label the recipe code reads file and sheet from."""
     return dataset.source_file.replace(" › ", " - ")
+
+
+def _for_part(option, part: str):
+    """One sheet's header row / rows to skip, from load_file's option (a number or {sheet: n})."""
+    return option.get(part) if isinstance(option, dict) else option
 
 
 def _row_options(file: PendingFile, number: int, rows: dict):

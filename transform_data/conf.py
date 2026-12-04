@@ -23,6 +23,10 @@ DEFAULTS = {
     "RECIPE_SAVE": None,
     "RECIPE_LOAD": None,
     "RECIPE_MAX_KB": 512,
+    # A recipe remembers where each table came from (file + header row, database, web API).
+    # False: passwords and key-like headers / address parts are saved empty (a downloaded
+    # recipe file travels). True: kept in plain text, so a replay needs nothing typed.
+    "RECIPE_KEEP_SECRETS": False,
     # A host app that opens this page with its own tables (transform_data.host) gets the
     # chosen table back here: "myapp.recipes.take_output" → see host.py.
     "RETURN_HOOK": None,

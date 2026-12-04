@@ -85,12 +85,15 @@ class PipelineTable:
         columns: the column names the file had when the pipeline was saved. Shown, not
             enforced — what is enforced is `transform.matching.required_columns_by_table`,
             which is the much shorter list the steps actually read.
+        source: how it was read (`transform_data.inputs`): file + header row + odd-value
+            choices, database + SQL, or web API. None in recipes saved before this existed.
     """
 
     name: str
     file_name: str = ""
     sheet_name: str | None = None
     columns: list[str] = field(default_factory=list)
+    source: dict | None = None
 
     def key(self) -> str:
         """What this table is matched on: its *file*, not its table name."""
@@ -174,6 +177,7 @@ def capture(
             file_name=file_name_of(held),
             sheet_name=sheet_name_of(held),
             columns=[str(column) for column in held.frame.columns],
+            source=json.loads(json.dumps(held.input_source)) if held.input_source else None,
         )
         for held in upload_workspace.values()
         if held.origin == "upload"
@@ -232,6 +236,7 @@ def to_json(pipeline: SavedPipeline) -> str:
                     "file_name": table.file_name,
                     "sheet_name": table.sheet_name,
                     "columns": list(table.columns),
+                    **({"source": table.source} if table.source else {}),
                 }
                 for table in pipeline.tables
             ],
@@ -322,6 +327,7 @@ def from_json(
                 file_name=str(raw.get("file_name") or ""),
                 sheet_name=str(sheet_name) if sheet_name else None,
                 columns=[str(column) for column in raw.get("columns") or []],
+                source=dict(raw["source"]) if isinstance(raw.get("source"), dict) else None,
             )
         )
 

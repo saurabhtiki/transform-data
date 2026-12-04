@@ -50,6 +50,9 @@ class NamedFrame:
             file removes the table. Meaningless in any later session, which is why phase
             26 will store the file *name* in a saved pipeline instead.
         created_by_step: the 0-based index of the step that made it, for a `step` table.
+        input_source: for an `upload` table, how it was read (file + header row, database +
+            SQL, web API …), so a recipe can read next month's data the same way. See
+            `transform_data.inputs`. None when unknown (e.g. a table a host app handed in).
     """
 
     name: str
@@ -58,6 +61,7 @@ class NamedFrame:
     source_label: str = ""
     upload_file_id: str | None = None
     created_by_step: int | None = None
+    input_source: dict | None = None
 
     @property
     def shape_label(self) -> str:
@@ -220,6 +224,7 @@ def rename_frame(
         source_label=held.source_label,
         upload_file_id=held.upload_file_id,
         created_by_step=held.created_by_step,
+        input_source=held.input_source,
     )
     return {
         (cleaned if name_key(key) == name_key(old_name) else key): (

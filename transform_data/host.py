@@ -37,6 +37,7 @@ import logging
 from urllib.parse import urlencode
 
 import pandas as pd
+from django.contrib import messages
 from django.urls import reverse
 
 from .recipes import read
@@ -59,8 +60,12 @@ def open_for_host(
     cancel_url: str,
     several: bool = False,
     return_hook: str = "",
+    sources: dict[str, dict] | None = None,
+    notice: str = "",
 ) -> str:
     """Load the host's tables (and recipe) into a fresh store; returns the page's URL.
+    `sources`: table label → how the host read it (`transform_data.inputs`), so the recipe
+    sent back still knows. `notice`: shown at the top, e.g. why a replay stopped.
 
     Raises RecipeFailed for an unreadable recipe, ServerBusy when memory is full.
     """
@@ -84,7 +89,10 @@ def open_for_host(
         pipeline.steps if pipeline else [],
         link,
         recipe_tables=pipeline.tables if pipeline and not tables else None,
+        sources=sources,
     )
+    if notice:
+        messages.warning(request, notice)
     logger.info("Opened for %s with %s table(s)", host_name, len(tables))
     output = link.output if link.output and store.table(link.output) else ""
     url = reverse("transform_data:home")

@@ -1420,7 +1420,9 @@ def host_return(request):
             f"Step {failed.index + 1} stops ({failed.message}). Fix or undo it first.",
         )
         return _home(first)
-    recipe = downloads.recipe_dict(store, host.recipe_name, outputs=[t.name for t in picked])
+    recipe = downloads.recipe_dict(
+        store, host.recipe_name, outputs=[t.name for t in picked], keep_secrets=True
+    )  # the host decides what it keeps
     sent = {t.name: t.frame.copy() for t in picked} if host.several else picked[0].frame.copy()
     try:
         url = import_string(hook)(request, recipe, sent, dict(host.context))

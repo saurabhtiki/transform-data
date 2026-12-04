@@ -7,10 +7,12 @@ import logging
 
 import pandas as pd
 
+from . import conf
 from .engine.exceptions import PipelineStorageError, TransformExportError
 from .engine.export import build_transform_workbook
 from .engine.template import SavedPipeline, capture, from_json, to_json
 from .engine.workspace import NamedFrame, name_key
+from .inputs import blank_secrets
 from .state import TransformStore
 
 logger = logging.getLogger(__name__)
@@ -62,8 +64,14 @@ def default_download_names(store: TransformStore) -> list[str]:
 # ---------- recipes ----------
 
 
-def recipe_dict(store: TransformStore, name: str = "", outputs: list[str] | None = None) -> dict:
-    """The steps as a recipe (no data). `outputs` default: the tables the steps made."""
+def recipe_dict(
+    store: TransformStore,
+    name: str = "",
+    outputs: list[str] | None = None,
+    keep_secrets: bool | None = None,
+) -> dict:
+    """The steps as a recipe (no data). `outputs` default: the tables the steps made.
+    keep_secrets: None = the RECIPE_KEEP_SECRETS setting (a host keeps them and decides)."""
     pipeline = capture(
         name,
         upload_workspace=store.uploads,
@@ -72,7 +80,9 @@ def recipe_dict(store: TransformStore, name: str = "", outputs: list[str] | None
     )
     payload = json.loads(to_json(pipeline))
     # A recipe file carries its own name (the Streamlit app kept it in a database column).
-    return {"kind": RECIPE_KIND, "name": pipeline.display_name(), **payload}
+    recipe = {"kind": RECIPE_KIND, "name": pipeline.display_name(), **payload}
+    keep = conf.get("RECIPE_KEEP_SECRETS") if keep_secrets is None else keep_secrets
+    return recipe if keep else blank_secrets(recipe)
 
 
 def read_recipe(text: str) -> SavedPipeline:
