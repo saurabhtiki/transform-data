@@ -107,7 +107,6 @@ def home(request):
         context.update(table=table, preview_rows=conf.get("PREVIEW_ROWS"))
         if table.wants_csv:
             return table.csv_response()
-        table.remember_highlights(request, scope=current.name)
         if request.headers.get("HX-Target") == TABLE_ID:
             return render(request, "transform_data/partials/preview_table.html", context)
     return render(request, "transform_data/home.html", context)
@@ -160,10 +159,11 @@ def _preview_table(request, current) -> RowsTable:
         for record in frame.itertuples(index=False, name=None)
     ]
     return RowsTable(
-        request.GET,
+        request,
         rows,
         columns,
         table_id=TABLE_ID,
+        scope=current.name,  # each table keeps its own filters (columns are c0, c1... in all)
         base_url=request.path,
         keep=("table",),
         default_sort=(),
@@ -222,7 +222,7 @@ def table_profile(request):
         Column("examples", "Examples", type=TEXT, sortable=False),
     ]
     table = RowsTable(
-        request.GET,
+        request,
         rows,
         columns,
         table_id=PROFILE_TABLE_ID,
@@ -238,7 +238,6 @@ def table_profile(request):
     context = {"current": current, "profile": profile, "table": table}
     if table.wants_csv:
         return table.csv_response()
-    table.remember_highlights(request)
     if request.headers.get("HX-Target") == PROFILE_TABLE_ID:
         return render(request, "transform_data/partials/profile_table.html", context)
     return render(request, "transform_data/partials/profile.html", context)
