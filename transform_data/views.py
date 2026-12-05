@@ -107,6 +107,7 @@ def home(request):
         context.update(table=table, preview_rows=conf.get("PREVIEW_ROWS"))
         if table.wants_csv:
             return table.csv_response()
+        table.remember_highlights(request, scope=current.name)
         if request.headers.get("HX-Target") == TABLE_ID:
             return render(request, "transform_data/partials/preview_table.html", context)
     return render(request, "transform_data/home.html", context)
@@ -237,6 +238,7 @@ def table_profile(request):
     context = {"current": current, "profile": profile, "table": table}
     if table.wants_csv:
         return table.csv_response()
+    table.remember_highlights(request)
     if request.headers.get("HX-Target") == PROFILE_TABLE_ID:
         return render(request, "transform_data/partials/profile_table.html", context)
     return render(request, "transform_data/partials/profile.html", context)
